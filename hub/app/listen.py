@@ -126,6 +126,7 @@ class Choice:
     verified: bool = False  # "full": the candidate passed the track-page check (or needs none)
     checking: asyncio.Task | None = None  # the check after the first listen
     transient: bool = False  # picked while a source failed: not remembered, soon looked at again
+    preview_url: str | None = None  # "preview": the direct preview link (iTunes has it in the track)
     at: float = field(default_factory=time.monotonic)
 
     def fresh(self) -> bool:
@@ -247,7 +248,11 @@ async def open_media(ref: str, range_header: str | None, *, ahead: bool = False,
     for retry in (False, True):
         if c.kind == "library":
             assert c.path is not None
-            return await _lighten(c, Media(c, path=c.path), c.path, _library_ident(c.path), ahead) if lite                 else Media(c, path=c.path)
+            # the media type from the hub's table: the container has no system mime table, so FileResponse's guess
+            # of an .m4a/.flac name is octet-stream, which the browser's <audio> refuses to play
+            return await _lighten(c, Media(c, path=c.path, media_type=local_media_type(c.path)), c.path,
+                                  _library_ident(c.path), ahead) if lite else Media(c, path=c.path,
+                                                                                    media_type=local_media_type(c.path))
         if _downloads_only(c):
             await _predownload(c)
             _heard(c)
@@ -613,7 +618,8 @@ async def _resolve(ref: str, *, probe: bool, remembered: bool, full_only: bool =
         return await _resolve_file(ref, probe=probe, remembered=remembered)
     if src == "nd":
         return await _resolve_song(ref, id_)
-    if not (src == "dz" and svc.deezer is not None or src == "hm" and "hitmoz" in svc.providers):
+    if not (src == "dz" and svc.deezer is not None or src == "hm" and "hitmoz" in svc.providers
+            or src == "it" and svc.itunes is not None):
         raise ListenError(400, "Этот трек нельзя послушать")
     choice = await _remembered(ref) if remembered else None
     if choice is not None and full_only and choice.kind == "preview":
@@ -624,7 +630,9 @@ async def _resolve(ref: str, *, probe: bool, remembered: bool, full_only: bool =
     if choice is None:
         if not remembered:
             await cache_delete(_key(ref))
-        choice = await (_resolve_deezer(ref, id_, probe, full_only=full_only) if src == "dz" else _resolve_hitmoz(ref, id_, probe))
+        choice = await (_resolve_deezer(ref, id_, probe, full_only=full_only) if src == "dz" else
+                        _resolve_itunes(ref, id_, probe, full_only=full_only) if src == "it" else
+                        _resolve_hitmoz(ref, id_, probe))
         how = "probed" if probe else "searched"
         if full_only and choice.kind == "preview":
             raise ListenError(503, "Полная версия пока недоступна. Повторите позже или выберите другой источник.")
@@ -738,6 +746,71 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
     raise ListenError(404, "Трек не нашёлся ни в одном источнике")
 
 
+async def _resolve_itunes(ref: str, id_: str, probe: bool, *, full_only: bool = False) -> Choice:
+    """An iTunes catalog track: same pipeline as Deezer, the 30 s preview comes with the track itself."""
+    assert svc.itunes is not None
+    try:
+        t = await svc.itunes.get_track(id_)
+    except Exception as e:
+        raise ListenError(502, f"Каталог недоступен: {e}") from e
+    q = query_from_track(t)
+    query = {**q.model_dump()}
+    # An owned song never waits for optional album/name metadata from external services.
+    path, nd_song_id = await _library_file(query)
+    if path:
+        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query)
+
+    # the same steps as handle_download_item: Cyrillic original, source order, ranking
+    try:
+        meta = await asyncio.wait_for(complete_meta(meta_from_catalog(t)), META_TIMEOUT_S)
+    except TimeoutError:
+        meta = {}
+    try:
+        q, pq = await asyncio.wait_for(russian_original(q, meta.get("upc")), NAME_TIMEOUT_S)
+    except TimeoutError:
+        from app.catalog.yandex import cis_release
+        pq = q.model_copy(update={"lang": "ru"}) if cis_release(meta.get("upc"), q.isrc) else q
+    providers = svc.provider_order(pq)
+
+    def full(cands: list[Candidate]) -> Choice:
+        return Choice(ref, "full", q.artist, q.title, q.duration_s or cands[0].duration_s, candidate=cands[0],
+                      alternates=cands[1:], query=query, pquery=pq.model_dump(), verified=cands[0].enriched)
+
+    trouble: list[str] = []  # sources that failed, files that didn't open: "not found" may not be true
+    if probe:
+        for p in providers:
+            if cands := await _search(ref, p, pq, trouble):
+                choice = full(cands)
+                if await _opens_bounded(choice):
+                    return choice
+                trouble.append(f"{p.name}: файлы не открываются")
+    elif cands := await _search_all(ref, providers, pq, trouble):
+        return full(cands)
+
+    # A failed regular source must not silently turn a full-song request into a short preview.
+    regular = {p.name for p in providers}
+    for p in svc.provider_order(pq, for_download=True):
+        if p.name in regular:
+            continue
+        if cands := await _search(ref, p, pq, trouble, timeout_s=FALLBACK_TIMEOUT_S):
+            choice = full(cands)
+            if not probe or await _opens_bounded(choice):
+                return choice
+            trouble.append(f"{p.name}: файлы не открываются")
+
+    # A queued heart may have finished importing while these sources were being searched.
+    path, nd_song_id = await _library_file(query)
+    if path:
+        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query)
+    choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble),
+                    preview_url=t.preview_url)
+    if t.preview_url and (full_only or not probe or await _opens_bounded(choice)):
+        return choice
+    if trouble:
+        raise ListenError(502, "Источники недоступны: " + "; ".join(trouble))
+    raise ListenError(404, "Трек не нашёлся ни в одном источнике")
+
+
 META_TIMEOUT_S = 1.5
 NAME_TIMEOUT_S = 3.0
 SEARCH_TIMEOUT_S = 6.0
@@ -833,9 +906,14 @@ async def _upstream(choice: Choice) -> StreamSource:
             return await provider.stream(choice.candidate)
         except Exception as e:
             raise ListenError(502, str(e)) from e
-    if choice.kind == "preview" and svc.deezer is not None:
+    if choice.kind == "preview":
         try:
-            url = await svc.deezer.preview_url(split_ref(choice.ref)[1])
+            if choice.preview_url:
+                url: str | None = choice.preview_url
+            elif svc.deezer is not None:
+                url = await svc.deezer.preview_url(split_ref(choice.ref)[1])
+            else:
+                url = None
         except Exception as e:
             raise ListenError(502, f"Каталог недоступен: {e}") from e
         if url:
