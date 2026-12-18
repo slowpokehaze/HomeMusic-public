@@ -44,8 +44,8 @@ from app.security import decrypt, encrypt
 
 log = logging.getLogger(__name__)
 
-RESOLVE_BATCH = 50
-RESOLVE_CONCURRENCY = 4
+RESOLVE_BATCH = 100
+RESOLVE_CONCURRENCY = 10
 PLAYLISTS_DELAY_S = 30  # playlists are rewritten at most this often while downloads come in
 FINISH_RECHECK_S = 120
 BYTES_PER_S = 40_000  # 320 kbps

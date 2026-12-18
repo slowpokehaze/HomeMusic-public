@@ -157,7 +157,14 @@ async def run_job(job: Job) -> None:
         return
     token = _priority.set(Priority(background=True)) if (job.priority or 0) < 0 else None
     try:
-        await fn(job)
+        # a hard deadline per job: a job stuck anywhere (network, filesystem, a lock) must not hold a worker
+        # forever — the whole pipeline stalls when a few workers do (`run_job` has no other supervision)
+        await asyncio.wait_for(fn(job), timeout=get_settings().cfg.jobs.job_timeout_s)
+    except TimeoutError:
+        log.error("job %s (%s) did not finish in %ss, cut and retried", job.id, job.kind,
+                  int(get_settings().cfg.jobs.job_timeout_s), extra={"job_id": job.id})
+        await _finish(job.id, ok=False, error=f"не завершился за {int(get_settings().cfg.jobs.job_timeout_s)} c",
+                      retry_in=10)
     except RetryLater as e:
         await _finish(job.id, ok=False, error=str(e), retry_in=e.delay_s)
     except PermanentError as e:

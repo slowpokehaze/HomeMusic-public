@@ -59,6 +59,9 @@ class YtdlpCfg(BaseModel):
     sleep_requests_s: float = Field(default=1.0, ge=0)
     sleep_downloads_s: float = Field(default=5.0, ge=0)
     refusal_cooldown_s: float = Field(default=900, ge=0)
+    # a hard cap on one yt-dlp call (extract or download): a hung child (EJS solver, dead proxy link)
+    # must not hold a semaphore slot and a job worker forever
+    call_timeout_s: float = Field(default=900, ge=60)
 
 
 class MatchingCfg(BaseModel):
@@ -95,6 +98,8 @@ class CatalogCfg(BaseModel):
 class JobsCfg(BaseModel):
     workers: int = 3
     max_attempts: int = 5
+    # a hard deadline for one background job (a stuck job is cut and retried instead of holding a worker)
+    job_timeout_s: float = Field(default=1800, ge=60)
 
 
 class UploadsCfg(BaseModel):

@@ -539,7 +539,13 @@ class YtdlpProvider:
         async with self._sem:
             revision = self._youtube.check() if self._youtube else ()
             try:
-                return await asyncio.to_thread(fn, *args, **kwargs)
+                # to_thread cannot be cancelled: without wait_for a hung yt-dlp (EJS solver, dead proxy
+                # link) holds the semaphore slot and the calling job forever and stalls the pipeline
+                return await asyncio.wait_for(asyncio.to_thread(fn, *args, **kwargs),
+                                              timeout=self.cfg.call_timeout_s)
+            except TimeoutError:
+                raise ProviderError(f"yt-dlp: не завершился за {int(self.cfg.call_timeout_s)} c (вероятно, "
+                                    "зависло сетевое соединение или решатель челленджей)") from None
             except _YoutubeRefusal as e:
                 if self._youtube:
                     self._youtube.block(str(e), revision)
