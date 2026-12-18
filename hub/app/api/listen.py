@@ -23,10 +23,18 @@ async def _choose(ref: str) -> listen.Choice:
         raise HTTPException(e.status, str(e)) from e
 
 
+async def _choose_full(ref: str, full: bool) -> listen.Choice:
+    try:
+        return await listen.choose(ref, full_only=full)
+    except listen.ListenError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
 @router.get("", response_model=ListenOut)
-async def resolve(ref: str, user: User = Depends(current_user)):
-    """Picks the file (may take a while: providers are searched), then the client plays `stream_url`."""
-    c = await _choose(ref)
+async def resolve(ref: str, full: bool = False, user: User = Depends(current_user)):
+    """Picks the file (may take a while: providers are searched), then the client plays `stream_url`.
+    `full=true` re-searches even if a pick (a preview, a stale library file) is remembered."""
+    c = await _choose(ref) if not full else await _choose_full(ref)
     cand = c.candidate
     return ListenOut(
         ref=c.ref,

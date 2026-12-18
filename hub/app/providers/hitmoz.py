@@ -610,27 +610,45 @@ class HitmozProvider:
     # -- Provider API
 
     async def search(self, q: TrackQuery, limit: int = 10) -> list[Candidate]:
-        """Search `"artist title"`; reads a second page (`/search/start/48`) only if needed."""
-        query = " ".join(f"{q.artist} {q.title}".split())
-        if not query:
+        """Search `"artist title"`; reads a second page (`/search/start/48`) only if needed. A soundtrack credit's
+        tail («Metalocalypse: Dethklok» -> «Dethklok») is a second query when the full one finds little: the site
+        indexes the artist without the show prefix, and the one release it returns for the full query may be a
+        version the matching rightly rejects."""
+        full = " ".join(f"{q.artist} {q.title}".split())
+        if not full:
             return []
+        tail = ""
+        if ":" in q.artist:
+            tail = " ".join(f"{q.artist.rsplit(':', 1)[1]} {q.title}".split())
         results: list[Candidate] = []
         seen: set[str] = set()
-        for page in range(MAX_SEARCH_PAGES):
-            offset = page * PAGE_SIZE
-            path = "/search" if page == 0 else f"/search/start/{offset}"
-            html, base = await self.fetch_page(path, params={"q": query})
-            if is_empty_search(html):
-                break
-            items = parse_search(html, base)
-            if page == 0 and not items and "tracks__item" not in html:
-                log.warning("hitmoz: search page without tracks and without empty marker (layout change?)")
-            for c in items:
-                if c.provider_id not in seen:
+
+        async def run(query: str) -> list[Candidate]:
+            out: list[Candidate] = []
+            local: set[str] = set()
+            for page in range(MAX_SEARCH_PAGES):
+                offset = page * PAGE_SIZE
+                path = "/search" if page == 0 else f"/search/start/{offset}"
+                html, base = await self.fetch_page(path, params={"q": query})
+                if is_empty_search(html):
+                    break
+                items = parse_search(html, base)
+                if page == 0 and not items and "tracks__item" not in html:
+                    log.warning("hitmoz: search page without tracks and without empty marker (layout change?)")
+                for c in items:
+                    if c.provider_id not in local:
+                        local.add(c.provider_id)
+                        out.append(c)
+                if len(out) >= limit or len(items) < PAGE_SIZE or not has_next_page(html, offset):
+                    break
+            return out
+
+        results = await run(full)
+        if len(results) < 3 and tail and tail.casefold() != full.casefold():
+            for c in await run(tail):
+                if c.provider_id not in seen and all(x.provider_id != c.provider_id for x in results):
                     seen.add(c.provider_id)
                     results.append(c)
-            if len(results) >= limit or len(items) < PAGE_SIZE or not has_next_page(html, offset):
-                break
         return results[:limit]
 
     async def enrich(self, c: Candidate) -> Candidate:
