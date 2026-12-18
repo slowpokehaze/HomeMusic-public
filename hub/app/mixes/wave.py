@@ -61,6 +61,7 @@ ARTIST_GAP = 8  # an artist at most once in this many tracks
 SEED_ARTIST_GAP = 3  # ... the artist a wave started from: at most once in this many
 POOL_LOW = 25  # fewer candidates left: the pool is refilled in the background
 SIGNALS_MAX = 10  # the session's latest likes / skips its sound centers are made of
+SKIP_COOLDOWN_S = 600  # an early-skipped track is not handed out again for this long (quick "next, next" must not loop)
 SKIP_ARTIST_PENALTY = 0.6  # per early skip of the artist in this session
 SOUND_WEIGHT = 1.0  # × (closeness to the session's likes − to its skips)
 QUEUED_BONUS = 0.3  # a track the client has queued already is not swapped for a hair better one
@@ -133,6 +134,7 @@ class State:
     skips: dict[str, int] = field(default_factory=dict)  # artist key -> early skips in the session
     pos: list[str] = field(default_factory=list)  # vector keys of the session's likes and finished tracks
     neg: list[str] = field(default_factory=list)  # ... of its early skips and dislikes
+    skipped_at: dict[str, float] = field(default_factory=dict)  # ref -> epoch of its last early skip: not re-handed for SKIP_COOLDOWN_S
     radios: list[str] = field(default_factory=list)  # refs whose session radio was asked
     seeds_used: list[str] = field(default_factory=list)  # taste keys the refill took radios of
     started: int = 0
@@ -146,7 +148,8 @@ class State:
                 "signals": self.signals, "positive_weights": self.positive_weights, "space": self.space,
                 "pool": [cand_json(c) for c in self.pool.values()], "out": [cand_json(c) for c in self.out.values()],
                 "played": [p.__dict__ for p in self.played], "heard": sorted(self.heard), "skips": self.skips,
-                "pos": self.pos, "neg": self.neg, "radios": self.radios, "seeds_used": self.seeds_used,
+                "pos": self.pos, "neg": self.neg, "skipped_at": self.skipped_at, "radios": self.radios,
+                "seeds_used": self.seeds_used,
                 "started": self.started, "started_familiar": self.started_familiar, "downloads": self.downloads,
                 "gens": self.gens, "seed_artist": self.seed_artist}
 
@@ -157,6 +160,7 @@ class State:
                  signals=dict(d.get("signals") or {}), positive_weights=dict(d.get("positive_weights") or {}),
                  space=d.get("space"), skips=dict(d.get("skips") or {}),
                  pos=list(d.get("pos") or []), neg=list(d.get("neg") or []),
+                 skipped_at={r: float(t) for r, t in (d.get("skipped_at") or {}).items()},
                  radios=list(d.get("radios") or []), seeds_used=list(d.get("seeds_used") or []),
                  started=int(d.get("started") or 0), started_familiar=int(d.get("started_familiar") or 0),
                  downloads=list(d.get("downloads") or []), gens=dict(d.get("gens") or {}),
@@ -537,6 +541,8 @@ async def _learn_v2(sid: str, rt: Runtime, events: list[PlayEvent]) -> None:
             x = _start(st, x) if e.kind in PLAY_KINDS else _as_played(x)
         if e.kind in ("skip", "finish"):
             x.kind, x.position_s = e.kind, e.position_s
+        if e.kind == "skip" and (e.position_s or 0) < EARLY_SKIP_S and getattr(x, "ref", None):
+            st.skipped_at[x.ref] = utcnow().timestamp()
         values = {k: getattr(e, k) for k in TasteEvent.__dataclass_fields__}
         values["ts"], values["received_at"] = e.ts.isoformat(), e.received_at.isoformat()
         st.signals[e.event_id] = {**values, "key": x.key, "artist": x.artist,
@@ -580,7 +586,12 @@ def pick(st: State, p: Profile, mode: str, vectors: dict[str, list[float]], n: i
     `values` gets the `value` of every candidate ranked, by ref (the analytics of `wave_items`)."""
     pos = _weighted_center(st.positive_weights, vectors) if st.taste_model == "v2" else _center(st.pos, vectors)
     neg = None if st.taste_model == "v2" else _center(st.neg, vectors)
-    pool = [c for c in [*st.out.values(), *st.pool.values()] if c is not first and not _disliked(c, p)]
+    now_ts = utcnow().timestamp()
+    st.skipped_at = {r: t for r, t in st.skipped_at.items() if now_ts - t < SKIP_COOLDOWN_S}
+    pool = [c for c in [*st.out.values(), *st.pool.values()]
+            if c is not first and not _disliked(c, p) and c.track.ref not in st.skipped_at]
+    log.info("wave pick: candidates=%d (out=%d, pool=%d), skipped_active=%d, queued=%d",
+             len(pool), len(st.out), len(st.pool), len(st.skipped_at), len(queued))
     vals = {id(c): value(c, st, vectors, pos, neg, c.track.ref in queued) for c in pool}
     if values is not None:
         values.update((c.track.ref, vals[id(c)]) for c in pool)
@@ -719,6 +730,8 @@ async def learn(sid: str, rt: Runtime, events: list[PlayEvent]) -> None:
             _signal(st.neg, x.key)
             if x.key in st.pos:
                 st.pos.remove(x.key)
+            if getattr(x, "ref", None):
+                st.skipped_at[x.ref] = utcnow().timestamp()
         elif e.kind in ("finish", "like"):
             _signal(st.pos, x.key)
             if x.key in st.neg:
