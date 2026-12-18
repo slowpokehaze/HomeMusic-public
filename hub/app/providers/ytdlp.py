@@ -482,7 +482,8 @@ class YtdlpProvider:
         }
         if self._youtube:
             opts.update({
-                "extractor_args": {"youtube": {"player_client": ["mweb"]}},
+                # no player_client pin: mweb alone started failing (YouTube's SABR-only experiment gives it no
+                # format URLs); the default client rotation with the pot provider picks what works
                 "retries": 1,
                 "fragment_retries": 1,
                 "extractor_retries": 1,
@@ -491,7 +492,7 @@ class YtdlpProvider:
                 "sleep_interval": self.cfg.sleep_downloads_s,
             })
             if base_url := os.environ.get("YTDLP_POT_BASE_URL"):
-                opts["extractor_args"]["youtubepot-bgutilhttp"] = {"base_url": [base_url]}
+                opts.setdefault("extractor_args", {})["youtubepot-bgutilhttp"] = {"base_url": [base_url]}
         if self._proxy:
             opts["proxy"] = self._proxy
         if cache_dir := os.environ.get("YTDLP_CACHE_DIR"):
