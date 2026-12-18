@@ -147,6 +147,30 @@ class ItunesClient:
 
         return CatalogAlbum.model_validate(await cached(f"it:album:{collection_id}", TTL_S, produce))
 
+    async def artist_top(self, name: str, limit: int = 10) -> list[CatalogTrack]:
+        """The artist's most popular songs (Apple's own ranking): releases the primary catalog's top misses,
+        e.g. tracks from an album Deezer does not list. Errors are swallowed: a supplement must not break the page."""
+
+        async def produce() -> list[dict[str, Any]]:
+            artist_id = await self._artist_id(name)
+            if artist_id is None:
+                return []
+            rows = await self._get("lookup", id=artist_id, entity="song", limit=limit)
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                if r.get("wrapperType") != "track":
+                    continue
+                album = CatalogAlbum(ref=f"it:{r.get('collectionId')}", source="it", id=str(r.get("collectionId")),
+                                     title=r.get("collectionName") or "", artist=r.get("artistName") or "")
+                out.append(map_track(r, album).model_dump(mode="json"))
+            return out
+
+        try:
+            rows = await cached(f"it:artist_top:{_norm_name(name)}:{limit}", TTL_S, produce)
+        except Exception:
+            return []
+        return [CatalogTrack.model_validate(x) for x in rows]
+
     async def get_track(self, track_id: str) -> CatalogTrack:
         """One track (with its album for the download meta)."""
         rows = await self._get("lookup", id=track_id)

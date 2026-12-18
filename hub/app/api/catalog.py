@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.schemas import AlbumOut, ArtistPageOut
 from app.auth import current_user
 from app.catalog.models import ArtistPage, CatalogAlbum, split_ref
+from app.catalog.musicbrainz import _norm_name
 from app.db import get_session
 from app.library.owned import annotate_albums, annotate_tracks
 from app.models import User
@@ -41,6 +42,11 @@ async def get_artist_page(ref: str) -> ArtistPage:
     # A catalog supplement: iTunes knows releases the primary catalog lacks (Dethalbum I is not on Deezer at all).
     if svc.itunes is not None:
         page.albums += await svc.itunes.albums_not_in(page.artist.name, page.albums)
+        # the top stays Deezer-ordered; iTunes's own popular songs of the artist fill the gaps (tracks of the
+        # releases Deezer does not list), deduped by normalized title
+        have = {_norm_name(t.title) for t in page.top_tracks if t.title}
+        page.top_tracks += [t for t in await svc.itunes.artist_top(page.artist.name)
+                            if t.title and _norm_name(t.title) not in have]
     return page
 
 
