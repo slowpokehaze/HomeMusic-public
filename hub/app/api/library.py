@@ -207,6 +207,19 @@ async def delete_track(track_id: int, user: User = Depends(current_user), s: Asy
     return {"ok": True}
 
 
+@router.delete("/api/library/songs/{nd_song_id}")
+async def delete_song(nd_song_id: str, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")):
+    """Delete by the Navidrome song id: the player and the track menu know songs by `nd:<id>`, not by the Hub's
+    track id (the wrong copy a download picked is deleted right from the player)."""
+    t = (await s.execute(select(Track).where(Track.nd_song_id == nd_song_id).limit(1))).scalar_one_or_none()
+    if t is None:
+        raise HTTPException(404, "Трек не найден")
+    album_id = t.album_id
+    await editor.trash_track(s, t)
+    await _after_edit(s, user, album_id)
+    return {"ok": True}
+
+
 @router.get("/api/starred", response_model=StarredOut)
 async def starred(user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")):
     from app.api.schemas import FavoriteTarget

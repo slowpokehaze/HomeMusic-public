@@ -6,7 +6,7 @@ import { STANDALONE } from '../lib/embedded';
 import { addToQueue, next, playNext, stopListening, useListen, type ListenTrack } from '../lib/listen';
 import { canPlayAll } from '../lib/player';
 import { enc, navigate } from '../lib/router';
-import { attempt } from '../lib/ui';
+import { attempt, confirmDialog } from '../lib/ui';
 import { artistSeed, canWave, startWave, trackSeed } from '../lib/wave';
 import { Icon, type IconName } from './Icon';
 import { PlaylistPicker, type PlaylistPick } from './pickers';
@@ -100,6 +100,22 @@ function TrackMenu({ track, extra, inPlayer, onClose }: { track: MenuTrack; extr
     });
   };
 
+  /** The wrong copy a download picked (or an unneeded song) is deleted right from the player; the file goes
+   * to `.trash` for 30 days, so a slip is recoverable. */
+  const removeSong = async () => {
+    if (!track.nd_song_id) return;
+    onClose();
+    const ok = await confirmDialog({
+      title: 'Удалить из библиотеки?',
+      body: `«${track.title}» — ${track.artist}\nФайл переместится в корзину и будет удалён через 30 дней.`,
+      okLabel: 'Удалить',
+      danger: true,
+    });
+    if (!ok) return;
+    const r = await attempt(() => api.deleteSong(track.nd_song_id as string), 'Трек удалён из библиотеки');
+    if (r && playing && !next()) stopListening();
+  };
+
   if (picking)
     return (
       <PlaylistPicker
@@ -182,6 +198,9 @@ function TrackMenu({ track, extra, inPlayer, onClose }: { track: MenuTrack; extr
               void startWave(artistWave, inPlayer ? 'player' : 'artist_menu');
             }}
           />
+        )}
+        {track.nd_song_id && (
+          <MenuItem icon="trash" label="Удалить из библиотеки" hint="Файл — в корзину, 30 дней можно вернуть" onClick={() => void removeSong()} />
         )}
         <MenuItem
           icon="ban"

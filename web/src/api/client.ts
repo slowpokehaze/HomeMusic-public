@@ -301,6 +301,7 @@ export const api = {
   patchTrack: (id: number, body: TrackPatchIn) =>
     request<LibTrackOut>('PATCH', `/api/library/tracks/${id}`, { json: body }),
   deleteTrack: (id: number) => request<OkOut>('DELETE', `/api/library/tracks/${id}`),
+  deleteSong: (ndSongId: string) => request<OkOut>('DELETE', `/api/library/songs/${enc(ndSongId)}`),
   star: (body: StarIn, signal?: AbortSignal) => request<StarOut>('POST', '/api/star', { json: body, signal }),
   starred: (signal?: AbortSignal) => request<StarredOut>('GET', '/api/starred', { signal }),
 
