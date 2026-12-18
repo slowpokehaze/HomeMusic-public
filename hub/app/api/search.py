@@ -17,7 +17,7 @@ from app.api.schemas import ProviderSearchOut, SearchHistoryIn, SearchHistoryOut
 from app.auth import current_user
 from app.catalog.models import CatalogTrack, SearchResults
 from app.config import get_settings
-from app.db import get_session
+from app.db import get_session, session_scope
 from app.events import bus
 from app.library.owned import annotate_albums, annotate_tracks
 from app.matching.normalize import has_cyrillic, normalize_title
@@ -103,10 +103,13 @@ async def search_library(s: AsyncSession, q: str, limit: int = 20) -> list[Track
 
 
 @router.get("", response_model=SearchOut)
-async def search(q: str = Query(min_length=1), user: User = Depends(current_user),
-                 s: AsyncSession = Depends(get_session, scope="function")):
+async def search(q: str = Query(min_length=1), user: User = Depends(current_user)):
+    # The DB is touched in short sessions only: the sources answer in seconds (with timeouts — in tens of
+    # seconds), and a session held across those answers holds the write lock (BEGIN IMMEDIATE) that long,
+    # 500ing everything else ("deezer search failed: database is locked" was this, not Deezer).
     q = q.strip()
-    out = SearchOut(library=[track_out(t) for t in await search_library(s, q)])
+    async with session_scope() as s:
+        out = SearchOut(library=[track_out(t) for t in await search_library(s, q)])
     res: SearchResults | None = None
     if svc.deezer is not None:
         try:
@@ -126,9 +129,10 @@ async def search(q: str = Query(min_length=1), user: User = Depends(current_user
             log.warning("hitmoz catalog search failed: %r", e)
             out.errors.append("Каталог hitmoz недоступен")
     if res is not None:
-        out.artists = res.artists
-        out.albums = await annotate_albums(s, res.albums, user.id)
-        out.tracks = await annotate_tracks(s, _unique(res.tracks), user.id)
+        async with session_scope() as s:
+            out.artists = res.artists
+            out.albums = await annotate_albums(s, res.albums, user.id)
+            out.tracks = await annotate_tracks(s, _unique(res.tracks), user.id)
     return out
 
 
