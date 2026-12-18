@@ -147,7 +147,7 @@ class ItunesClient:
 
         return CatalogAlbum.model_validate(await cached(f"it:album:{collection_id}", TTL_S, produce))
 
-    async def artist_top(self, name: str, limit: int = 10) -> list[CatalogTrack]:
+    async def artist_top(self, name: str, limit: int = 50) -> list[CatalogTrack]:
         """The artist's most popular songs (Apple's own ranking): releases the primary catalog's top misses,
         e.g. tracks from an album Deezer does not list. Errors are swallowed: a supplement must not break the page."""
 

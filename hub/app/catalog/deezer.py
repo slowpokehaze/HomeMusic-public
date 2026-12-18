@@ -337,7 +337,7 @@ class DeezerClient:
 
         return await self._cached_model(f"dz:artist:{id_}", self.cfg.ttl_artist_s, CatalogArtist, produce)
 
-    async def get_artist_top(self, id_: str | int, limit: int = 10) -> list[CatalogTrack]:
+    async def get_artist_top(self, id_: str | int, limit: int = 50) -> list[CatalogTrack]:
         async def produce() -> list[CatalogTrack]:
             data = await self._get(f"artist/{id_}/top", {"limit": limit})
             return [map_track(x) for x in data.get("data") or []]
