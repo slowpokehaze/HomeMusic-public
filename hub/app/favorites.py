@@ -258,8 +258,14 @@ async def snapshot(s: AsyncSession, user_id: int, now: datetime | None = None):
 async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: Iterable[str] = ()) -> FavoriteSubject:
     typ = target.target_type
     keys = aliases(target) | set(extra_aliases)
-    # Usually one indexed hit; JSON aliases also retain replaced ND song ids.
-    subjects = list((await s.execute(select(FavoriteSubject).where(FavoriteSubject.target_type == typ))).scalars())
+    # Usually one indexed hit; JSON aliases also retain replaced ND song ids. The type's whole list is reused
+    # within the session: a favorites sync calls remember per starred object, and re-reading the table (thousands
+    # of rows) per object used to stretch one write-lock-holding transaction to a minute.
+    cache = s.sync_session.info.setdefault("remember_subjects", {})
+    subjects = cache.get(typ)
+    if subjects is None:
+        subjects = list((await s.execute(select(FavoriteSubject).where(FavoriteSubject.target_type == typ))).scalars())
+        cache[typ] = subjects
     matches = [x for x in subjects if keys.intersection(x.aliases or [])]
     data: dict[str, Any] = {}
     for x in matches:
@@ -270,10 +276,12 @@ async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: It
         row = matches[0]
         for other in matches[1:]:
             row.ref, row.nd_id = row.ref or other.ref, row.nd_id or other.nd_id
+            subjects.remove(other)
             await s.delete(other)
     else:
         row = FavoriteSubject(target_type=typ, canonical_key=min(keys), aliases=[], data={})
         s.add(row)
+        subjects.append(row)
     if target.ref and (not row.ref or target.ref.startswith("dz:") or row.ref.startswith("file:")):
         row.ref = target.ref
     # A snapshot can still contain an old replaced song: observing that alias alone
