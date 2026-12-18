@@ -49,6 +49,8 @@ services:
     image: homemusic-hub:local
     container_name: homemusic_hub
     restart: unless-stopped
+    cap_add:
+      - SYS_PTRACE  # py-spy can dump stacks: catches what holds the sqlite write lock
     depends_on:
       navidrome:
         condition: service_started
