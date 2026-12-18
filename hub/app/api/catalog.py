@@ -27,16 +27,21 @@ async def get_artist_page(ref: str) -> ArtistPage:
     src, id_ = _split(ref)
     try:
         if src == "dz" and svc.deezer:
-            return await svc.deezer.get_artist_page(id_)
-        if src == "hm" and svc.hitmoz_catalog:
-            return await svc.hitmoz_catalog.get_artist(id_)
+            page = await svc.deezer.get_artist_page(id_)
+        elif src == "hm" and svc.hitmoz_catalog:
+            page = await svc.hitmoz_catalog.get_artist(id_)
+        else:
+            raise HTTPException(404, "Исполнитель не найден")
     except HTTPException:
         raise
     except Exception as e:
         if type(e).__name__ == "CatalogNotFound":
             raise HTTPException(404, "Исполнитель не найден") from e
         raise HTTPException(502, f"Каталог недоступен: {e}") from e
-    raise HTTPException(404, "Исполнитель не найден")
+    # A catalog supplement: iTunes knows releases the primary catalog lacks (Dethalbum I is not on Deezer at all).
+    if svc.itunes is not None:
+        page.albums += await svc.itunes.albums_not_in(page.artist.name, page.albums)
+    return page
 
 
 async def get_album(ref: str) -> CatalogAlbum:
@@ -46,6 +51,8 @@ async def get_album(ref: str) -> CatalogAlbum:
             return await svc.deezer.get_album(id_)
         if src == "hm" and svc.hitmoz_catalog:
             return await svc.hitmoz_catalog.get_album(id_)
+        if src == "it" and svc.itunes:
+            return await svc.itunes.get_album(id_)
     except Exception as e:
         if type(e).__name__ == "CatalogNotFound":
             raise HTTPException(404, "Альбом не найден") from e

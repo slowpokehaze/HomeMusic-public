@@ -470,12 +470,17 @@ async def try_candidates(item_id: int, user_id: int, q: TrackQuery, meta: dict[s
         loop = asyncio.get_running_loop()
 
         def on_progress(frac: float, _last=last_pub, _loop=loop) -> None:
-            # may be called from a worker thread (yt-dlp)
+            # may be called from a worker thread (yt-dlp); a failed progress update (a rare db lock) is
+            # logged and dropped: progress is cosmetic, the job's own updates carry the real state
             if frac - _last[0] >= 0.05 or frac >= 1:
                 _last[0] = frac
-                _loop.call_soon_threadsafe(
-                    lambda f=round(frac, 3): _loop.create_task(update_item(item_id, progress=f))
-                )
+
+                def _pub(f=round(frac, 3)) -> None:
+                    t = _loop.create_task(update_item(item_id, progress=f))
+                    t.add_done_callback(lambda tt: tt.exception() and log.debug(
+                        "progress update failed: %r", tt.exception(), extra={"item_id": item_id}))
+
+                _loop.call_soon_threadsafe(_pub)
 
         try:
             path = await provider.fetch(cand, stage, on_progress=on_progress)  # type: ignore[call-arg]
@@ -899,6 +904,8 @@ async def get_catalog_album(ref: str) -> CatalogAlbum:
         return await svc.deezer.get_album(id_)
     if src == "hm" and svc.hitmoz_catalog:
         return await svc.hitmoz_catalog.get_album(id_)
+    if src == "it" and svc.itunes:
+        return await svc.itunes.get_album(id_)
     raise PermanentError(f"unknown album ref {ref}")
 
 
@@ -910,6 +917,8 @@ async def handle_expand_batch(job: Job) -> None:
         src, id_ = split_ref(p["artist_ref"])
         types = set(p.get("record_types") or ["album", "single", "ep"])
         page = await (svc.deezer.get_artist_page(id_) if src == "dz" else svc.hitmoz_catalog.get_artist(id_))
+        if src == "dz" and svc.itunes:  # releases the primary catalog misses (Dethalbum I is not on Deezer)
+            page.albums += await svc.itunes.albums_not_in(page.artist.name, page.albums)
         # oldest first, so singles that are later included in an album don't win the album slot
         album_refs += [a.ref for a in sorted(page.albums, key=lambda a: a.release_date or date.min)
                        if a.record_type in types]
@@ -929,12 +938,19 @@ async def handle_expand_batch(job: Job) -> None:
             entries.append((query_from_track(t), meta_from_catalog(t, album), None))
     for ref in p.get("track_refs") or []:
         src, id_ = split_ref(ref)
-        if src != "dz" or svc.deezer is None:
-            continue
-        try:
-            t = await svc.deezer.get_track(id_)
-        except CatalogNotFound as e:
-            log.warning("expand_batch %s: skip track %s: %r", p["batch_id"], ref, e)
+        if src == "dz" and svc.deezer is not None:
+            try:
+                t = await svc.deezer.get_track(id_)
+            except CatalogNotFound as e:
+                log.warning("expand_batch %s: skip track %s: %r", p["batch_id"], ref, e)
+                continue
+        elif src == "it" and svc.itunes is not None:
+            try:
+                t = await svc.itunes.get_track(id_)
+            except Exception as e:
+                log.warning("expand_batch %s: skip track %s: %r", p["batch_id"], ref, e)
+                continue
+        else:
             continue
         entries.append((query_from_track(t), meta_from_catalog(t), None))
     async with session_scope() as s:

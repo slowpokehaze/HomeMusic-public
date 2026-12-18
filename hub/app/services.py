@@ -11,6 +11,7 @@ from app.providers.base import Provider, TrackQuery
 if TYPE_CHECKING:
     from app.catalog.deezer import DeezerClient
     from app.catalog.hitmoz_catalog import HitmozCatalog
+    from app.catalog.itunes import ItunesClient
     from app.catalog.musicbrainz import MusicBrainzClient
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ class Services:
         self.deezer: DeezerClient | None = None
         self.hitmoz_catalog: HitmozCatalog | None = None
         self.musicbrainz: MusicBrainzClient | None = None
+        self.itunes: ItunesClient | None = None
 
     def start(self) -> None:
         from app.catalog.deezer import DeezerClient
@@ -52,6 +54,9 @@ class Services:
         self.deezer = DeezerClient(cfg.catalog)
         self.hitmoz_catalog = HitmozCatalog(hitmoz)
         self.musicbrainz = MusicBrainzClient(cfg.catalog)
+        from app.catalog.itunes import ItunesClient
+
+        self.itunes = ItunesClient(cfg.catalog)
 
     async def stop(self) -> None:
         for p in self.providers.values():
@@ -59,7 +64,7 @@ class Services:
                 await p.aclose()
             except Exception:
                 log.exception("closing provider %s", p.name)
-        for c in (self.deezer, self.musicbrainz):
+        for c in (self.deezer, self.musicbrainz, self.itunes):
             if c is not None:
                 try:
                     await c.aclose()
