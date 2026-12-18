@@ -743,9 +743,10 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
     if path:
         return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query,
                       artist_ref=t.artist_ref, album_ref=t.album_ref)
-    choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble))
-    if t.preview_url and (full_only or not probe or await _opens_bounded(choice)):
-        return choice
+    if get_settings().cfg.sources.previews and t.preview_url:
+        choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble))
+        if full_only or not probe or await _opens_bounded(choice):
+            return choice
     if trouble:
         raise ListenError(502, "Источники недоступны: " + "; ".join(trouble))
     raise ListenError(404, "Трек не нашёлся ни в одном источнике")
@@ -810,10 +811,11 @@ async def _resolve_itunes(ref: str, id_: str, probe: bool, *, full_only: bool = 
     if path:
         return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query,
                       artist_ref=t.artist_ref, album_ref=t.album_ref)
-    choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble),
-                    preview_url=t.preview_url)
-    if t.preview_url and (full_only or not probe or await _opens_bounded(choice)):
-        return choice
+    if get_settings().cfg.sources.previews and t.preview_url:
+        choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble),
+                        preview_url=t.preview_url)
+        if full_only or not probe or await _opens_bounded(choice):
+            return choice
     if trouble:
         raise ListenError(502, "Источники недоступны: " + "; ".join(trouble))
     raise ListenError(404, "Трек не нашёлся ни в одном источнике")

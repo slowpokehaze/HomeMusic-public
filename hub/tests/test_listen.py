@@ -75,10 +75,12 @@ def partway(request: httpx.Request, at: int, **kw) -> httpx.Response:
 @pytest.fixture
 async def env(hub_env):
     from app import config
+    from app.config import get_settings
     from app.main import create_app
     from app.services import svc
 
     music = hub_env
+    get_settings().cfg.sources.previews = True  # off by default (the user's choice); the preview path is tested here
 
     def nd_handler(request: httpx.Request) -> httpx.Response:
         ok = {"status": "ok", "version": "1.16.1"}
@@ -445,6 +447,18 @@ async def test_deezer_preview_when_no_source_has_it(env):
     from app.services import svc
 
     assert svc.deezer.previews >= 1  # a fresh signed link, not the cached catalog one
+
+
+async def test_no_preview_when_disabled(env, monkeypatch):
+    """Previews are off by default (the user's choice): a track no source has is an error, not a 30 s teaser."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings().cfg.sources, "previews", False)
+    c = env["client"]
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 404, r.text
+    assert "не наш" in r.json()["detail"]
+    assert not any(call.request.url.host == "preview.test" for call in env["mock"].calls)
 
 
 async def test_full_song_request_never_plays_a_preview(env):

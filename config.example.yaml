@@ -12,6 +12,9 @@ sources:
   # Full-file fallback after regular sources fail (e.g. YouTube asks to sign in). Downloads and playback;
   # the same artist/title/version, duration and post-download checks apply. [] disables it.
   download_fallback: [soundcloud]
+  # When no source has the full file, Deezer's 30 s preview plays instead. Off by default: such a track is
+  # an error - a wave skips it to the next one, a manual play reports "не нашёлся".
+  # previews: true
   # Re-uploads by small channels (YouTube, SoundCloud). An explicit Russian track takes one, titled "(без цензуры)"
   # or uploaded before 2026-03-01, when the sources above have no copy known to be uncensored.
   reuploads: [yt_reupload, soundcloud]

@@ -23,9 +23,9 @@ async def _choose(ref: str) -> listen.Choice:
         raise HTTPException(e.status, str(e)) from e
 
 
-async def _choose_full(ref: str, full: bool) -> listen.Choice:
+async def _choose_full(ref: str) -> listen.Choice:
     try:
-        return await listen.choose(ref, full_only=full)
+        return await listen.choose(ref, full_only=True)
     except listen.ListenError as e:
         raise HTTPException(e.status, str(e)) from e
 

@@ -24,6 +24,9 @@ class SourcesCfg(BaseModel):
     reuploads: list[str] = ["yt_reupload", "soundcloud"]
     # a source's files uploaded on or after the date are not taken by listening and downloads (the Files tab shows them)
     uploaded_before: dict[str, date] = {"soundcloud": date(2026, 5, 1)}
+    # When no source has the full file, Deezer's 30 s preview plays (kind="preview"). Off: such a track is an
+    # error instead - the wave skips it to the next one, a manual play reports "не нашёлся".
+    previews: bool = False
 
 
 class HitmozCfg(BaseModel):
