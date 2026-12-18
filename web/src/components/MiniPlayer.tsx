@@ -125,7 +125,7 @@ export function MiniPlayer() {
                 onChange={(e) => setVolume(Number(e.target.value) / 100)} />
             </div>
           )}
-          <TrackMenuButton track={{ ...track, nd_song_id: info?.nd_song_id }} className="w-9" inPlayer />
+          <TrackMenuButton track={{ ...track, nd_song_id: info?.nd_song_id, artist_ref: track.artist_ref ?? info?.artist_ref, album_ref: track.album_ref ?? info?.album_ref }} className="w-9" inPlayer />
           <LikeButton songId={info?.nd_song_id} refId={track.ref} title={track.title} data={{ ...track }} className="-mr-1" />
           <button
             type="button"

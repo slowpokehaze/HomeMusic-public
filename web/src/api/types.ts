@@ -412,6 +412,10 @@ export interface ListenOut {
   page_url?: string | null;
   /** library: the Navidrome song (♥), once Navidrome has scanned the file */
   nd_song_id?: string | null;
+  /** the catalog artist («Перейти к исполнителю» in the player's menu) */
+  artist_ref?: string | null;
+  /** the catalog album («Перейти к альбому» likewise) */
+  album_ref?: string | null;
   /** audio with Range support (same session cookie) */
   stream_url: string;
 }

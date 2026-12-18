@@ -127,6 +127,8 @@ class Choice:
     checking: asyncio.Task | None = None  # the check after the first listen
     transient: bool = False  # picked while a source failed: not remembered, soon looked at again
     preview_url: str | None = None  # "preview": the direct preview link (iTunes has it in the track)
+    artist_ref: str | None = None  # the catalog artist («Перейти к исполнителю» in the player's menu)
+    album_ref: str | None = None  # the catalog album («Перейти к альбому» likewise)
     at: float = field(default_factory=time.monotonic)
 
     def fresh(self) -> bool:
@@ -694,7 +696,8 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
     # An owned song never waits for optional album/name metadata from external services.
     path, nd_song_id = await _library_file(query)
     if path:
-        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query)
+        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query,
+                      artist_ref=t.artist_ref, album_ref=t.album_ref)
 
     # the same steps as handle_download_item: Cyrillic original, source order, ranking
     try:
@@ -710,7 +713,8 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
 
     def full(cands: list[Candidate]) -> Choice:
         return Choice(ref, "full", q.artist, q.title, q.duration_s or cands[0].duration_s, candidate=cands[0],
-                      alternates=cands[1:], query=query, pquery=pq.model_dump(), verified=cands[0].enriched)
+                      alternates=cands[1:], query=query, pquery=pq.model_dump(), verified=cands[0].enriched,
+                      artist_ref=t.artist_ref, album_ref=t.album_ref)
 
     trouble: list[str] = []  # sources that failed, files that didn't open: "not found" may not be true
     if probe:
@@ -737,7 +741,8 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
     # A queued heart may have finished importing while these sources were being searched.
     path, nd_song_id = await _library_file(query)
     if path:
-        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query)
+        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query,
+                      artist_ref=t.artist_ref, album_ref=t.album_ref)
     choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble))
     if t.preview_url and (full_only or not probe or await _opens_bounded(choice)):
         return choice
@@ -758,7 +763,8 @@ async def _resolve_itunes(ref: str, id_: str, probe: bool, *, full_only: bool = 
     # An owned song never waits for optional album/name metadata from external services.
     path, nd_song_id = await _library_file(query)
     if path:
-        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query)
+        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query,
+                      artist_ref=t.artist_ref, album_ref=t.album_ref)
 
     # the same steps as handle_download_item: Cyrillic original, source order, ranking
     try:
@@ -774,7 +780,8 @@ async def _resolve_itunes(ref: str, id_: str, probe: bool, *, full_only: bool = 
 
     def full(cands: list[Candidate]) -> Choice:
         return Choice(ref, "full", q.artist, q.title, q.duration_s or cands[0].duration_s, candidate=cands[0],
-                      alternates=cands[1:], query=query, pquery=pq.model_dump(), verified=cands[0].enriched)
+                      alternates=cands[1:], query=query, pquery=pq.model_dump(), verified=cands[0].enriched,
+                      artist_ref=t.artist_ref, album_ref=t.album_ref)
 
     trouble: list[str] = []  # sources that failed, files that didn't open: "not found" may not be true
     if probe:
@@ -801,7 +808,8 @@ async def _resolve_itunes(ref: str, id_: str, probe: bool, *, full_only: bool = 
     # A queued heart may have finished importing while these sources were being searched.
     path, nd_song_id = await _library_file(query)
     if path:
-        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query)
+        return Choice(ref, "library", q.artist, q.title, q.duration_s, path=path, nd_song_id=nd_song_id, query=query,
+                      artist_ref=t.artist_ref, album_ref=t.album_ref)
     choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble),
                     preview_url=t.preview_url)
     if t.preview_url and (full_only or not probe or await _opens_bounded(choice)):
@@ -1326,6 +1334,8 @@ def _payload(c: Choice) -> dict:
         "pquery": c.pquery,
         "heard": c.heard,
         "verified": c.verified,
+        "artist_ref": c.artist_ref,
+        "album_ref": c.album_ref,
         "sources": _source_names(c.pquery),
     }
 
@@ -1353,7 +1363,8 @@ async def _remembered(ref: str, *, library: bool = True) -> Choice | None:
         cand = Candidate(**d["candidate"]) if d.get("candidate") else None
         c = Choice(ref, d["kind"], d["artist"], d["title"], d.get("duration_s"), candidate=cand,
                    alternates=[Candidate(**a) for a in d.get("alternates") or []], query=d.get("query"),
-                   pquery=d.get("pquery"), heard=bool(d.get("heard")), verified=bool(d.get("verified")))
+                   pquery=d.get("pquery"), heard=bool(d.get("heard")), verified=bool(d.get("verified")),
+                   artist_ref=d.get("artist_ref"), album_ref=d.get("album_ref"))
     except Exception as e:
         log.warning("listen %s: remembered pick unreadable: %r", ref, e)
         return None
@@ -1366,5 +1377,5 @@ async def _remembered(ref: str, *, library: bool = True) -> Choice | None:
         path, nd_song_id = await _library_file(c.query)
         if path:
             return Choice(ref, "library", c.artist, c.title, c.duration_s, path=path, nd_song_id=nd_song_id,
-                          query=c.query)
+                          query=c.query, artist_ref=c.artist_ref, album_ref=c.album_ref)
     return c

@@ -392,6 +392,8 @@ class ListenOut(BaseModel):
     bitrate_kbps: int | None = None
     page_url: str | None = None
     nd_song_id: str | None = None  # "library": the Navidrome song (♥, the app's player)
+    artist_ref: str | None = None  # the catalog artist («Перейти к исполнителю» in the player's menu)
+    album_ref: str | None = None  # the catalog album («Перейти к альбому» likewise)
     stream_url: str  # audio with Range support, same session cookie
 
 
