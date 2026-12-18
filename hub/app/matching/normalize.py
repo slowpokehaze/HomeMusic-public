@@ -34,6 +34,7 @@ class Norm:
     featured: tuple[str, ...] = ()
     version: str | None = None  # lowercase version tag, e.g. "remastered 2019", "remix", "live"
     truncated: bool = False
+    aliases: tuple[str, ...] = ()  # other names the same artist is credited by (a soundtrack credit's tail)
 
 
 # ---------------------------------------------------------------- low-level text helpers
@@ -333,7 +334,14 @@ def normalize_artist(s: str | None) -> Norm:
     out.append(raw[pos:])
     main, more = _split_artist(" ".join("".join(out).split()))
     text = _clean(main)
-    return Norm(text, to_latin(text), _dedupe(more + guests, text), None, truncated)
+    # a soundtrack/side-project credit ("Metalocalypse: Dethklok"): the part after ": " is the artist itself,
+    # the sources credit it without the prefix — the tail is an alias
+    aliases: tuple[str, ...] = ()
+    if ":" in raw:
+        tail = _clean(raw.rsplit(":", 1)[1])
+        if tail and tail != text and tail not in (text, to_latin(text)):
+            aliases = (tail,)
+    return Norm(text, to_latin(text), _dedupe(more + guests, text), None, truncated, aliases)
 
 
 def split_version(title: str) -> tuple[str, str | None]:

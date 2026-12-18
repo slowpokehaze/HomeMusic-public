@@ -80,8 +80,9 @@ def uploaded_in_time(c: Candidate, cutoffs: dict[str, date]) -> bool:
 def rank_candidates(q: TrackQuery, cands: list[Candidate], cfg: MatchingCfg) -> list[Candidate]:
     """Score, hard-filter and sort candidates; returns scored copies, best first.
 
-    Filters: artist similarity >= cfg.artist_min_ratio; duration within cfg.duration_tolerance_s (when both known);
-    cfg.reject_words present in the candidate but not requested by the query.
+    Filters: artist similarity >= cfg.artist_min_ratio; title similarity >= cfg.title_min_ratio (a different
+    title is another song no matter the artist and duration); duration within cfg.duration_tolerance_s (when both
+    known); cfg.reject_words present in the candidate but not requested by the query.
     Sort: score in 0.05 buckets desc -> explicit (clean if q.explicit is False) -> bitrate >= 320 -> upload date
     (before cfg.original_before first, then unknown, then newer; earlier first within a group) -> original order.
     """
@@ -107,6 +108,8 @@ def rank_candidates(q: TrackQuery, cands: list[Candidate], cfg: MatchingCfg) -> 
         )
         if bd.artist < cfg.artist_min_ratio:
             continue
+        if bd.title < cfg.title_min_ratio:
+            continue  # a different song: the artist and the duration are shared by the album's own tracks
         kept.append((_sort_key(q, c, bd.total, idx, cfg), c.model_copy(update={"score": bd.total}, deep=True)))
     kept.sort(key=lambda kc: kc[0])
     return [c for _, c in kept]

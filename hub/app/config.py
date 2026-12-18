@@ -66,6 +66,9 @@ class YtdlpCfg(BaseModel):
 
 class MatchingCfg(BaseModel):
     artist_min_ratio: float = 0.90
+    # a candidate whose title is this unlike the query's is another song: artist + duration alone pick wrong
+    # copies (an artist's own album tracks share both), so below this the candidate is dropped, not merely ranked
+    title_min_ratio: float = 0.45
     duration_tolerance_s: int = 3
     auto_threshold: float = 0.90
     auto_margin: float = 0.05
