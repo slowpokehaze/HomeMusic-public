@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import time
 from pathlib import Path
 
+import sqlalchemy
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import get_settings
@@ -28,27 +31,13 @@ def _set_pragmas(dbapi_conn, _record) -> None:
     # events) a short wait turns into `database is locked` 500s on the user's API. Wait politely instead.
     cur.execute("PRAGMA busy_timeout=60000")
     cur.close()
-    # SQLAlchemy starts and ends transactions itself (see _begin_immediate): without this the driver would
-    # begin its own deferred transaction first.
-    dbapi_conn.isolation_level = None
-
-
-def _begin_immediate(conn, *_record) -> None:
-    # A deferred transaction that reads first and writes later (`SELECT user` then `INSERT ... ON CONFLICT`
-    # on login, a play event after a lookup) dies with `database is locked` on the spot (SQLITE_BUSY_SNAPSHOT,
-    # busy_timeout is not consulted) whenever another writer committed in between. BEGIN IMMEDIATE takes the
-    # write lock up front, so a busy moment waits politely (busy_timeout) instead of 500ing.
-    t0 = time.monotonic()
-    try:
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
-    except Exception:
-        log.warning("BEGIN IMMEDIATE failed after waiting %.1fs for the write lock", time.monotonic() - t0)
-        raise
-    dur = time.monotonic() - t0
-    if dur > 1:
-        log.warning("BEGIN IMMEDIATE waited %.1fs for the write lock (a writer holds it too long)", dur)
-    conn.info["txn_started_at"] = t0
-    conn.info["txn_first_stmt"] = None
+    # The driver's legacy transaction control: a SELECT runs as its own autocommit read, an INSERT/UPDATE
+    # opens a short write transaction (busy_timeout applies there). An explicit BEGIN wrapping reads and
+    # writes in one txn is deadly: another writer committing in between kills the write with
+    # BUSY_SNAPSHOT on the spot (busy_timeout is not consulted) - it surfaced as `database is locked`
+    # 500s under any concurrent load (imports + the player). A rare leftover of that race is retried by
+    # `write_retry` on the read-then-write flows that matter (login, play events).
+    dbapi_conn.isolation_level = ""
 
 
 def _remember_stmt(conn, _cursor, statement, *_rest) -> None:
@@ -57,12 +46,17 @@ def _remember_stmt(conn, _cursor, statement, *_rest) -> None:
 
 
 def _log_slow_txn(conn) -> None:
-    started = conn.info.pop("txn_started_at", None)
-    if started is not None:
-        dur = time.monotonic() - started
-        if dur > 5:
-            log.warning("slow db transaction: %.1fs, first statement: %s", dur,
-                        conn.info.get("txn_first_stmt"))
+    # the connection may be invalidated (a failed statement during rollback): touching conn.info
+    # would raise and break the rollback itself
+    try:
+        started = conn.info.pop("txn_started_at", None)
+        if started is not None:
+            dur = time.monotonic() - started
+            if dur > 5:
+                log.warning("slow db transaction: %.1fs, first statement: %s", dur,
+                            conn.info.get("txn_first_stmt"))
+    except Exception:  # noqa: BLE001 - logging must never break the rollback path
+        pass
 
 
 def init_engine(db_path: Path | None = None) -> AsyncEngine:
@@ -71,7 +65,6 @@ def init_engine(db_path: Path | None = None) -> AsyncEngine:
     path.parent.mkdir(parents=True, exist_ok=True)
     _engine = create_async_engine(f"sqlite+aiosqlite:///{path.as_posix()}", connect_args={"timeout": 60})
     event.listen(_engine.sync_engine, "connect", _set_pragmas)
-    event.listen(_engine.sync_engine, "begin", _begin_immediate)
     event.listen(_engine.sync_engine, "before_cursor_execute", _remember_stmt)
     event.listen(_engine.sync_engine, "commit", _log_slow_txn)
     event.listen(_engine.sync_engine, "rollback", _log_slow_txn)
@@ -111,6 +104,21 @@ async def get_session() -> AsyncIterator[AsyncSession]:
     and long responses (SSE) don't hold a connection."""
     async with session_scope() as s:
         yield s
+
+
+async def write_retry(fn: Callable[[AsyncSession], Awaitable], *, attempts: int = 3) -> Any:
+    """Runs `fn(session)` in full transactions, retrying on the read-then-write upgrade race: a deferred txn
+    that SELECTs first and writes later dies on the spot (SQLITE_BUSY_SNAPSHOT, busy_timeout is not consulted)
+    when another writer committed in between - only the writer's flow knows it is safe to just start over."""
+    for i in range(attempts):
+        try:
+            async with session_scope() as s:
+                return await fn(s)
+        except OperationalError as e:
+            if i == attempts - 1 or "locked" not in str(e).lower():
+                raise
+            log.warning("write locked (attempt %d/%d), retrying: %s", i + 1, attempts, str(e)[:120])
+            await asyncio.sleep(0.3 * (i + 1))
 
 
 def run_migrations(db_path: Path | None = None) -> None:

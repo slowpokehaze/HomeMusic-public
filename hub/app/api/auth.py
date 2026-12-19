@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import accounts, auth, mailer
+from app import accounts, auth, db, mailer
 from app.api.schemas import (
     AuthOptionsOut,
     EmailCodeIn,
@@ -36,11 +36,16 @@ async def options():
 
 
 @router.post("/login", response_model=MeOut)
-async def login(body: LoginIn, request: Request, response: Response, s: AsyncSession = Depends(get_session, scope="function")):
-    username = await accounts.username_for_login(s, body.username)
-    user, token = await auth.password_login(s, username, body.password)
-    auth.set_session_cookie(request, response, token)
-    return me_out(user)
+async def login(body: LoginIn, request: Request, response: Response):
+    # the read-then-write of a sign-in retries on the upgrade race: another writer's commit in between
+    # kills a deferred txn on the spot (busy_timeout is not consulted there)
+    async def do(s: AsyncSession) -> MeOut:
+        username = await accounts.username_for_login(s, body.username)
+        user, token = await auth.password_login(s, username, body.password)
+        auth.set_session_cookie(request, response, token)
+        return me_out(user)
+
+    return await db.write_retry(do)
 
 
 @router.post("/register", response_model=MeOut)

@@ -21,6 +21,7 @@ from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import case, delete, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
@@ -373,25 +374,35 @@ async def handle_resolve(job: Job) -> None:
         async with sem:
             if down:
                 return
-            async with session_scope() as s:
-                it = await s.get(ImportItem, item_id)
-                if it is None or it.status != "pending":
-                    return
-                raw = it.raw_json or {}
+            # the resolve network calls happen inside the session's txn: a concurrent writer committing in
+            # between kills the deferred read-then-write upgrade on the spot (busy_timeout is not consulted
+            # there) - the resolve is idempotent, so just start it over
+            for attempt in range(3):
                 try:
-                    if kind == "albums":
-                        r = await resolve_album(s, imp.source, it.external_id, raw)
-                    elif kind == "artists":
-                        r = await resolve_artist(s, imp.source, it.external_id, raw)
-                    elif it.match == "owned" and it.track_id:
-                        return await apply.decide(s, imp, it, kind, None)
-                    else:
-                        r = await resolve_track(s, imp.source, it.external_id, raw)
-                except CatalogDown as e:
-                    log.warning("import %s: catalog down: %s", import_id, e)
-                    down = True
+                    async with session_scope() as s:
+                        it = await s.get(ImportItem, item_id)
+                        if it is None or it.status != "pending":
+                            return
+                        raw = it.raw_json or {}
+                        try:
+                            if kind == "albums":
+                                r = await resolve_album(s, imp.source, it.external_id, raw)
+                            elif kind == "artists":
+                                r = await resolve_artist(s, imp.source, it.external_id, raw)
+                            elif it.match == "owned" and it.track_id:
+                                return await apply.decide(s, imp, it, kind, None)
+                            else:
+                                r = await resolve_track(s, imp.source, it.external_id, raw)
+                        except CatalogDown as e:
+                            log.warning("import %s: catalog down: %s", import_id, e)
+                            down = True
+                            return
+                        await apply.decide(s, imp, it, kind, r)
                     return
-                await apply.decide(s, imp, it, kind, r)
+                except OperationalError as e:
+                    if attempt == 2 or "locked" not in str(e).lower():
+                        raise
+                    await asyncio.sleep(0.5 * (attempt + 1))
 
     await asyncio.gather(*(one(i, k) for i, k in ids))
     async with session_scope() as s:

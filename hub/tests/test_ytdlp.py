@@ -580,6 +580,7 @@ def test_answering_url(monkeypatch: pytest.MonkeyPatch, answering: tuple[str, ..
 
 async def test_fetch_downloads_from_a_cache_server_that_answers(monkeypatch: pytest.MonkeyPatch,
                                                                 tmp_path: Path) -> None:
+    monkeypatch.setattr(ytdlp_mod, "proxy_for_domains", lambda *_: None)  # the container's .env sets one
     monkeypatch.setattr(ytdlp_mod.yt_dlp, "YoutubeDL", FakeYDL)
     monkeypatch.setattr(FakeYDL, "formats", [{"format_id": "251", "url": GV}, {"format_id": "hls", "url": None}])
     probed = media_servers(monkeypatch, "rr1---sn-far2.googlevideo.com")
@@ -591,6 +592,7 @@ async def test_fetch_downloads_from_a_cache_server_that_answers(monkeypatch: pyt
 
 
 async def test_stream_from_a_cache_server_that_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ytdlp_mod, "proxy_for_domains", lambda *_: None)  # the container's .env sets one
     p = YtdlpProvider(YtdlpCfg())
     monkeypatch.setattr(p, "_extract", lambda url, **o: {"url": GV, "ext": "m4a"})
     media_servers(monkeypatch, "rr1---sn-far2.googlevideo.com")

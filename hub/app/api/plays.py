@@ -12,26 +12,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import plays
 from app.api.schemas import DislikeIn, DislikeOut, PlayEventRejected, PlayEventsIn, PlayEventsOut
 from app.auth import current_user
-from app.db import get_session
+from app.db import get_session, write_retry
 from app.models import Dislike, User
 
 router = APIRouter(tags=["plays"])
 
 
 @router.post("/api/plays/events", response_model=PlayEventsOut)
-async def events(body: PlayEventsIn, user: User = Depends(current_user),
-                 s: AsyncSession = Depends(get_session, scope="function")):
+async def events(body: PlayEventsIn, user: User = Depends(current_user)):
     if body.expected_user_id is not None and body.expected_user_id != user.id:
         raise HTTPException(409, "Listening events belong to another account")
-    r = await plays.record_events(s, user.id, body.events)
+    # record_events reads the user's plays first and writes after: the upgrade race retries (see write_retry)
+    r = await write_retry(lambda w: plays.record_events(w, user.id, body.events))
     # a catalog track the app played from its precache never asked the stream as a listen: its `start` is one
     # (a track of an economy import is downloaded once listened to)
     refs = {e.get("ref") for e in body.events if isinstance(e, dict) and e.get("kind") == "start"}
     if refs := sorted(r for r in refs if isinstance(r, str) and r and not r.startswith("nd:")):
         from app.imports.core import listened
 
-        await s.commit()
-        for ref in refs:
+        for ref in refs:  # record_events is already committed (write_retry's session closed)
             await listened(user.id, ref)
     return PlayEventsOut(accepted=r.accepted, duplicates=r.duplicates,
                          rejected=[PlayEventRejected(**x) for x in r.rejected])
