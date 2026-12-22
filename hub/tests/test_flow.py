@@ -142,6 +142,73 @@ async def env(hub_env, src_mp3):
                 yield {"client": client, "state": state, "music": music, "fake": fake, "src": src, "mock": mock}
 
 
+import asyncio
+import zipfile
+
+import sqlalchemy as sa
+
+
+async def test_export_zips_only_the_account_s_tracks(env):
+    """POST /api/library/export zips the user's files into music/exports; another user's tracks stay out."""
+    from app.db import session_scope
+    from app.models import Track, User
+
+    music = env["music"]
+
+    async with session_scope() as s:
+        me = (await s.execute(sa.select(User).where(User.nd_username == "admin"))).scalars().one()
+        from app.models import utcnow
+
+        other = User(nd_username="anna", nd_password_enc="x", is_admin=False, last_seen_at=utcnow())
+        s.add(other)
+        await s.flush()
+        lib = music / "library"
+        (lib / "my artist").mkdir(parents=True, exist_ok=True)
+        (lib / "my artist" / "one.mp3").write_bytes(b"ID3 one")
+        (lib / "my artist" / "two.mp3").write_bytes(b"ID3 two")
+        (lib / "other artist").mkdir(parents=True, exist_ok=True)
+        (lib / "other artist" / "x.mp3").write_bytes(b"ID3 x")
+        s.add(Track(uid="ex1", path="my artist/one.mp3", artist="a", title="one",
+                    fingerprint="a|one", added_by=me.id))
+        s.add(Track(uid="ex2", path="my artist/two.mp3", artist="a", title="two",
+                    fingerprint="a|two", added_by=me.id))
+        s.add(Track(uid="ex3", path="other artist/x.mp3", artist="b", title="x",
+                    fingerprint="b|x", added_by=other.id))
+        other_id = other.id
+
+    c = env["client"]
+    info = (await c.get("/api/library/export")).json()
+    assert (info["track_count"], info["running"]) == (2, False)
+
+    r = await c.post("/api/library/export")
+    assert r.status_code == 200, r.text
+    # the zip is built in a background task: wait for it to finish
+    for _ in range(100):
+        info = (await c.get("/api/library/export")).json()
+        if not info["running"]:
+            break
+        await asyncio.sleep(0.1)
+    assert not info["running"] and info["error"] is None, info
+    assert len(info["files"]) == 1
+    z = zipfile.ZipFile(music / "exports" / info["files"][0]["name"])
+    assert sorted(z.namelist()) == ["my artist/one.mp3", "my artist/two.mp3"]
+    assert z.read("my artist/one.mp3") == b"ID3 one"
+
+    # an admin may export another account (?user_id=); the archive holds only that account's files
+    r = await c.post("/api/library/export", params={"user_id": other_id})
+    assert r.status_code == 200, r.text
+    for _ in range(100):
+        info = (await c.get("/api/library/export")).json()
+        if not info["running"]:
+            break
+        await asyncio.sleep(0.1)
+    assert not info["running"] and info["error"] is None, info
+    assert len(info["files"]) == 2
+    anna_zip = next(f["name"] for f in info["files"] if f["name"].startswith("anna"))
+    z = zipfile.ZipFile(music / "exports" / anna_zip)
+    assert z.namelist() == ["other artist/x.mp3"]
+
+
 async def drain_jobs(max_rounds: int = 20) -> None:
     from sqlalchemy import select
 

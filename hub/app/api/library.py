@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -15,6 +20,7 @@ from app.api.schemas import (
     AlbumCreateIn,
     AlbumMergeIn,
     AlbumPatchIn,
+    ExportOut,
     LibAlbumOut,
     LibTrackOut,
     StarIn,
@@ -25,6 +31,7 @@ from app.api.schemas import (
 )
 from app.auth import current_user, user_navidrome
 from app.catalog.models import split_ref
+from app.config import get_settings
 from app.db import get_session
 from app.events import bus
 from app.jobs.downloads import enqueue_scan
@@ -35,6 +42,8 @@ from app.matching.normalize import normalize_title
 from app.models import Album, Track, User
 
 router = APIRouter(tags=["library"])
+
+log = logging.getLogger(__name__)
 
 
 def track_out(t: Track) -> LibTrackOut:
@@ -318,3 +327,95 @@ async def star(body: StarIn, user: User = Depends(current_user), s: AsyncSession
     await s.commit()
     bus.publish(user.id, "library", {"kind": "unstarred" if body.unstar else "starred"})
     return {"ok": True, "event_ids": [e.event_id for e in events]}
+
+
+# --- export of one account's music ---------------------------------------------------------------------------
+
+
+def _export_dir() -> Path:
+    return get_settings().music_root / "exports"
+
+
+# one export at a time; a plain dict is fine (one writer thread updates done/total, the loop reads)
+_export_state: dict[str, Any] = {"running": False, "username": None, "done": 0, "total": 0, "error": None,
+                                 "file": None}
+
+
+async def _export_info(s: AsyncSession, target: User) -> ExportOut:
+    rows = (await s.execute(
+        select(Track.path).where(Track.added_by == target.id).order_by(Track.path))).all()
+    lib = library_abs("")
+    total_bytes = 0
+    files: list[tuple[str, Path]] = []
+    for (rel,) in rows:
+        p = library_abs(rel)
+        if p.is_file():
+            files.append((rel, p))
+            total_bytes += p.stat().st_size
+    ready = []
+    d = _export_dir()
+    if d.is_dir():
+        for f in sorted(d.glob("*.zip")):
+            st = f.stat()
+            ready.append({"name": f.name, "bytes": st.st_size,
+                          "created_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)})
+    return ExportOut(track_count=len(files), total_bytes=total_bytes, running=_export_state["running"],
+                     username=_export_state["username"], done=_export_state["done"], total=_export_state["total"],
+                     error=_export_state["error"], files=ready)
+
+
+def _build_zip(username: str, files: list[tuple[str, Path]], dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
+            for i, (rel, p) in enumerate(files, 1):
+                z.write(p, arcname=rel)
+                _export_state["done"] = i
+        tmp.replace(dest)
+        _export_state["file"] = dest.name
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+async def _run_export(username: str, files: list[tuple[str, Path]], dest: Path) -> None:
+    _export_state.update(running=True, username=username, done=0, total=len(files), error=None, file=None)
+    try:
+        await asyncio.to_thread(_build_zip, username, files, dest)
+    except Exception as e:  # noqa: BLE001 - the status is reported over the API, not raised
+        log.exception("export of %s failed", username)
+        _export_state["error"] = repr(e)
+    finally:
+        _export_state["running"] = False
+
+
+@router.get("/api/library/export", response_model=ExportOut)
+async def export_status(user: User = Depends(current_user),
+                        s: AsyncSession = Depends(get_session, scope="function")):
+    """What the account has in the library and the state of its export (see POST /api/library/export)."""
+    return await _export_info(s, user)
+
+
+@router.post("/api/library/export", response_model=ExportOut)
+async def export_start(user: User = Depends(current_user), user_id: int | None = Query(default=None),
+                       s: AsyncSession = Depends(get_session, scope="function")):
+    """Zip the account's tracks into music/exports/<username>-<date>.zip (stored, not deflated: the sources
+    are already compressed). An admin may export another account with ?user_id=; one export at a time."""
+    target = user
+    if user_id is not None and user_id != user.id:
+        if not user.is_admin:
+            raise HTTPException(403, "Экспорт чужого аккаунта - только админу")
+        target = await s.get(User, user_id)
+        if target is None:
+            raise HTTPException(404, "Пользователь не найден")
+    if _export_state["running"]:
+        raise HTTPException(409, "Экспорт уже идёт")
+    rows = (await s.execute(
+        select(Track.path).where(Track.added_by == target.id).where(Track.path.is_not(None))
+        .order_by(Track.path))).all()
+    files = [(rel, library_abs(rel)) for (rel,) in rows if library_abs(rel).is_file()]
+    if not files:
+        raise HTTPException(404, "У аккаунта нет файлов в библиотеке")
+    name = f"{target.nd_username or 'user'}-{datetime.now():%Y%m%d-%H%M}.zip"
+    asyncio.create_task(_run_export(target.nd_username or "user", files, _export_dir() / name))
+    return await _export_info(s, target)

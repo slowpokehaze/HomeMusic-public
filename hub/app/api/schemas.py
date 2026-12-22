@@ -292,6 +292,27 @@ class StarredOut(BaseModel):
     refs: list[str] = []
 
 
+class ExportFileOut(BaseModel):
+    """A finished export archive ready for pickup."""
+
+    name: str
+    bytes: int
+    created_at: datetime
+
+
+class ExportOut(BaseModel):
+    """Export of one account's music: what is there, what is running, what is ready."""
+
+    track_count: int = 0
+    total_bytes: int = 0
+    running: bool = False
+    username: str | None = None
+    done: int = 0
+    total: int = 0
+    error: str | None = None
+    files: list[ExportFileOut] = []
+
+
 # --- catalog (with library ownership) ---------------------------------------------------
 
 OwnedStatus = Literal["full", "partial", "none"]
