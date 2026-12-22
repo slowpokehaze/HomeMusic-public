@@ -19,6 +19,7 @@ import type {
   DownloadBatchOut,
   DownloadIn,
   DownloadItemOut,
+  ExportOut,
   ImportIn,
   ImportItemsOut,
   ImportOut,
@@ -288,6 +289,8 @@ export const api = {
   libAlbums: (q: string, offset = 0, limit = 50, signal?: AbortSignal) =>
     request<LibAlbumOut[]>('GET', withQuery('/api/library/albums', { q, offset, limit }), { signal }),
   libAlbum: (id: number, signal?: AbortSignal) => request<LibAlbumOut>('GET', `/api/library/albums/${id}`, { signal }),
+  exportStatus: (signal?: AbortSignal) => request<ExportOut>('GET', '/api/library/export', { signal }),
+  exportStart: () => request<ExportOut>('POST', '/api/library/export'),
   createAlbum: (body: AlbumCreateIn) => request<LibAlbumOut>('POST', '/api/library/albums', { json: body }),
   patchAlbum: (id: number, body: AlbumPatchIn) =>
     request<LibAlbumOut>('PATCH', `/api/library/albums/${id}`, { json: body }),
@@ -415,3 +418,6 @@ export const libraryCoverUrl = (albumId: number, size = 300, bust?: string | num
 export const listenStreamUrl = (ref: string) => withQuery('/api/listen/stream', { ref });
 
 export const uploadCoverUrl = (uploadId: number) => `/api/uploads/${uploadId}/cover`;
+
+/** Ready export archive for `<a download>` (see GET /api/library/export). */
+export const exportFileUrl = (name: string) => `/api/library/export/files/${encodeURIComponent(name)}`;

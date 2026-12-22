@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
-import { api, libraryCoverUrl, withQuery } from '../api/client';
-import type { LibAlbumOut, ReleaseType } from '../api/types';
+import { useCallback, useEffect, useState } from 'react';
+import { api, exportFileUrl, libraryCoverUrl, withQuery } from '../api/client';
+import type { ExportOut, LibAlbumOut, ReleaseType } from '../api/types';
 import { Icon, type IconName } from '../components/Icon';
-import { Button, Cover, Empty, ErrorState, Field, IconButton, SectionTitle, Sheet, SkeletonRows } from '../components/ui';
+import { Button, Cover, Empty, ErrorState, Field, IconButton, Loading, Notice, ProgressBar, SectionTitle, Sheet, SkeletonRows, Spinner } from '../components/ui';
 import { STANDALONE } from '../lib/embedded';
 import { useHubEvent } from '../lib/events';
-import { recordTypeLabel, toIntOrNull, tracksWord } from '../lib/format';
+import { fmtSize, fmtWhen, recordTypeLabel, toIntOrNull, tracksWord } from '../lib/format';
 import { useAsync, useDebounced } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
 import { attempt } from '../lib/ui';
@@ -18,6 +18,9 @@ export function LibraryPage({ initialQuery }: { initialQuery: string }) {
   const [extra, setExtra] = useState<LibAlbumOut[]>([]);
   const [more, setMore] = useState<{ busy: boolean; done: boolean }>({ busy: false, done: false });
   const [createOpen, setCreateOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exp, setExp] = useState<ExportOut | undefined>(undefined);
+  const [exportBusy, setExportBusy] = useState(false);
   const res = useAsync((s) => api.libAlbums(dq, 0, PAGE, s), [dq]);
   // «Перенести музыку» lives here too: the app has no «Ещё»; the banner shows until the first import
   const imports = useAsync((s) => api.imports(s), []);
@@ -31,6 +34,39 @@ export function LibraryPage({ initialQuery }: { initialQuery: string }) {
   }, [dq]);
 
   useHubEvent('library', () => res.reload(true));
+
+  const loadExport = useCallback(async () => {
+    try {
+      setExp(await api.exportStatus());
+    } catch {
+      /* keep what the sheet already shows */
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadExport();
+  }, [loadExport]);
+
+  // the export runs in the background: poll while it is building the archive
+  const exportRunning = !!exp?.running;
+  useEffect(() => {
+    if (!exportRunning) return;
+    const t = window.setInterval(() => void loadExport(), 2000);
+    return () => window.clearInterval(t);
+  }, [exportRunning, loadExport]);
+
+  const startExport = async () => {
+    setExportBusy(true);
+    const r = await attempt(() => api.exportStart(), 'Экспорт запущен');
+    setExportBusy(false);
+    if (r) setExp({ ...r, running: true }); // the background task may not have flipped the flag yet
+    else void loadExport(); // 409 «Экспорт уже идёт»: show the export that is actually running
+  };
+
+  const openExport = () => {
+    setExportOpen(true);
+    void loadExport();
+  };
 
   const albums = [...(res.data ?? []), ...extra];
   const canMore = !more.done && (res.data?.length ?? 0) >= PAGE;
@@ -50,6 +86,7 @@ export function LibraryPage({ initialQuery }: { initialQuery: string }) {
           <div className="flex gap-1">
             <IconButton icon="transfer" label="Перенести музыку из другого сервиса" onClick={() => navigate('/import')} />
             <IconButton icon="upload" label="Загрузить файлы" onClick={() => navigate('/upload')} />
+            <IconButton icon="download" label="Экспортировать музыку аккаунта" onClick={openExport} className="bg-fg !text-bg hover:!bg-fg/90" />
             <IconButton icon="plus" label="Создать свой альбом" onClick={() => setCreateOpen(true)} />
           </div>
         </div>
@@ -58,6 +95,21 @@ export function LibraryPage({ initialQuery }: { initialQuery: string }) {
           <input className="input pl-10" type="search" placeholder="Поиск по альбомам" aria-label="Поиск по альбомам" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
       </header>
+
+      {exp?.running && (
+        <div className="mx-4 mb-4">
+          <button type="button" className="card block w-full p-3 text-left hover:bg-hover" onClick={openExport}>
+            <span className="flex items-center gap-3">
+              <Spinner size={18} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">Экспорт музыки{exp.username ? ` (${exp.username})` : ''}</span>
+                <span className="block text-xs text-muted">{exp.done} из {exp.total} треков</span>
+              </span>
+            </span>
+            <ProgressBar value={exp.total ? exp.done / exp.total : 0} className="mt-2" />
+          </button>
+        </div>
+      )}
 
       {STANDALONE && !dq && (
         // a browser has no app around it: the Navidrome library a player shows, then the files the Hub keeps
@@ -123,7 +175,78 @@ export function LibraryPage({ initialQuery }: { initialQuery: string }) {
       )}
 
       <CreateAlbumSheet open={createOpen} onClose={() => setCreateOpen(false)} />
+      <ExportSheet open={exportOpen} onClose={() => setExportOpen(false)} exp={exp} busy={exportBusy} onStart={startExport} />
     </div>
+  );
+}
+
+function ExportSheet({ open, onClose, exp, busy, onStart }: {
+  open: boolean;
+  onClose: () => void;
+  exp: ExportOut | undefined;
+  busy: boolean;
+  onStart: () => void;
+}) {
+  const running = !!exp?.running;
+  const files = exp?.files ?? [];
+  const empty = !exp || exp.track_count === 0;
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="Экспорт музыки"
+      footer={
+        <Button variant="primary" block icon="download" busy={busy} disabled={running || empty} onClick={onStart}>
+          {running ? 'Экспорт идёт…' : files.length ? 'Экспортировать ещё раз' : 'Экспортировать музыку'}
+        </Button>
+      }
+    >
+      {!exp ? (
+        <Loading />
+      ) : (
+        <div className="space-y-4">
+          {exp.track_count === 0 ? (
+            <p className="text-sm text-muted">В библиотеке аккаунта пока нет файлов для экспорта.</p>
+          ) : (
+            <p className="text-sm text-muted">
+              ZIP-архив со всей музыкой аккаунта из библиотеки: {tracksWord(exp.track_count)} · {fmtSize(exp.total_bytes)}.
+              Внутри — папки «Исполнитель / Альбом».
+            </p>
+          )}
+          {exp.error && <Notice kind="error">Экспорт завершился ошибкой: {exp.error}</Notice>}
+          {running ? (
+            <div>
+              <div className="mb-1 flex justify-between text-sm">
+                <span>Собираю архив{exp.username ? ` (${exp.username})` : ''}…</span>
+                <span className="text-muted">{exp.done} из {exp.total}</span>
+              </div>
+              <ProgressBar value={exp.total ? exp.done / exp.total : 0} />
+              <p className="mt-2 text-xs text-dim">Большая библиотека собирается небыстро. Окно можно закрыть — экспорт продолжится.</p>
+            </div>
+          ) : files.length > 0 ? (
+            <div>
+              <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-dim">Готовые архивы</div>
+              <ul className="overflow-hidden rounded-xl bg-bg">
+                {files.map((f) => (
+                  <li key={f.name} className="border-b border-line/60 last:border-0">
+                    <a href={exportFileUrl(f.name)} download={f.name} className="flex min-h-14 items-center gap-3 px-3 py-2 hover:bg-hover">
+                      <Icon name="download" size={20} className="shrink-0 text-accent" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{f.name}</span>
+                        <span className="block text-xs text-muted">{fmtSize(f.bytes)} · {fmtWhen(f.created_at)}</span>
+                      </span>
+                      <Icon name="chevron" size={18} className="shrink-0 text-dim" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="text-sm text-dim">Готовых архивов пока нет.</p>
+          )}
+        </div>
+      )}
+    </Sheet>
   );
 }
 

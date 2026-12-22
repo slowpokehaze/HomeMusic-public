@@ -208,6 +208,14 @@ async def test_export_zips_only_the_account_s_tracks(env):
     z = zipfile.ZipFile(music / "exports" / anna_zip)
     assert z.namelist() == ["other artist/x.mp3"]
 
+    # a finished archive is served back for pickup; anything outside exports is a 404
+    r = await c.get(f"/api/library/export/files/{anna_zip}")
+    assert r.status_code == 200
+    assert r.content == (music / "exports" / anna_zip).read_bytes()
+    assert anna_zip in r.headers["content-disposition"]
+    assert (await c.get("/api/library/export/files/nope.zip")).status_code == 404
+    assert (await c.get("/api/library/export/files/..%2Fsecret.zip")).status_code == 404
+
 
 async def drain_jobs(max_rounds: int = 20) -> None:
     from sqlalchemy import select

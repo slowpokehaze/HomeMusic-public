@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -341,10 +341,15 @@ _export_state: dict[str, Any] = {"running": False, "username": None, "done": 0, 
                                  "file": None}
 
 
-async def _export_info(s: AsyncSession, target: User) -> ExportOut:
+def _export_owner(name: str) -> str:
+    """The account a finished archive belongs to: <username>-YYYYMMDD-HHMM.zip."""
+    return name.rsplit("-", 2)[0]
+
+
+async def _export_info(s: AsyncSession, target: User, viewer: User | None = None) -> ExportOut:
+    viewer = viewer or target
     rows = (await s.execute(
         select(Track.path).where(Track.added_by == target.id).order_by(Track.path))).all()
-    lib = library_abs("")
     total_bytes = 0
     files: list[tuple[str, Path]] = []
     for (rel,) in rows:
@@ -356,6 +361,9 @@ async def _export_info(s: AsyncSession, target: User) -> ExportOut:
     d = _export_dir()
     if d.is_dir():
         for f in sorted(d.glob("*.zip")):
+            # another account's archives are only for admins
+            if not viewer.is_admin and _export_owner(f.name) != (viewer.nd_username or "user"):
+                continue
             st = f.stat()
             ready.append({"name": f.name, "bytes": st.st_size,
                           "created_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)})
@@ -418,4 +426,16 @@ async def export_start(user: User = Depends(current_user), user_id: int | None =
         raise HTTPException(404, "У аккаунта нет файлов в библиотеке")
     name = f"{target.nd_username or 'user'}-{datetime.now():%Y%m%d-%H%M}.zip"
     asyncio.create_task(_run_export(target.nd_username or "user", files, _export_dir() / name))
-    return await _export_info(s, target)
+    return await _export_info(s, target, viewer=user)
+
+
+@router.get("/api/library/export/files/{name}")
+async def export_file(name: str, user: User = Depends(current_user)):
+    """Serve a finished export archive for pickup; another account's archive is only for admins."""
+    d = _export_dir().resolve()
+    path = (d / name).resolve()
+    if path.parent != d or path.suffix != ".zip" or not path.is_file():
+        raise HTTPException(404, "Архив не найден")
+    if not user.is_admin and _export_owner(path.name) != (user.nd_username or "user"):
+        raise HTTPException(404, "Архив не найден")
+    return FileResponse(path, media_type="application/zip", filename=path.name)

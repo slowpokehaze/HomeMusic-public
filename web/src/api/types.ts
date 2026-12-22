@@ -247,6 +247,24 @@ export interface LibAlbumOut {
   tracks?: LibTrackOut[] | null;
 }
 
+export interface ExportFileOut {
+  name: string;
+  bytes: number;
+  created_at: ISODateTime;
+}
+
+/** GET/POST /api/library/export: what the account has, what is running, what is ready. */
+export interface ExportOut {
+  track_count: number;
+  total_bytes: number;
+  running: boolean;
+  username: string | null;
+  done: number;
+  total: number;
+  error: string | null;
+  files: ExportFileOut[];
+}
+
 export interface AlbumPatchIn {
   title?: string | null;
   album_artist?: string | null;
