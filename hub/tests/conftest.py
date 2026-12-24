@@ -62,6 +62,14 @@ def hub_env(db_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
     _clear_caches()
 
 
+@pytest.fixture(autouse=True)
+def _no_operator_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operator's environment must not leak into tests (`YTDLP_COOKIES_FILE` is set in .env):
+    a test that needs cookies sets its own (test_ytdlp.py)."""
+
+    monkeypatch.delenv("YTDLP_COOKIES_FILE", raising=False)
+
+
 def _clear_caches() -> None:
     from app import accounts, auth, config, google_auth, security
     from app.library.navidrome import NavidromeAdmin, NavidromeHistory
