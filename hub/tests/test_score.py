@@ -90,6 +90,9 @@ def test_title_sim_short_truncated_uses_plain_ratio():
         ("Скриптонит", "Скриптонит, 104, Truwer", True),
         ("Скриптонит, Truwer", "Truwer, Скриптонит", True),  # same credits in another order
         ("AC/DC", "ACDC", True),
+        ("Kinar", "Kinar & Custer", True),  # a duo the source credits in full, the catalog names by one artist
+        ("Kinar & Custer", "Kinar", True),  # the same, the other way round
+        ("Кино", "Кино и Шут", False),  # Cyrillic "A и B" is just as likely a band's name: no credit match
         ("Кино", "Ария", False),
         ("Скриптонит", "Truwer", False),
         ("Скриптонит", "Truwer feat. Скриптонит", False),  # main artist must match

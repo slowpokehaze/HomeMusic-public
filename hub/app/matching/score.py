@@ -43,14 +43,28 @@ def title_sim(a: Norm, b: Norm) -> float:
 
 def artist_sim(a: Norm, b: Norm) -> float:
     """Main artists must match; guests never lower the score. The full credit list (any order) is a fallback.
-    A name is also matched by its soundtrack-credit alias («Metalocalypse: Dethklok» vs plain «Dethklok»)."""
+    A name is also matched by its soundtrack-credit alias («Metalocalypse: Dethklok» vs plain «Dethklok»).
+    A single-word `&` pair stays unsplit (Simon & Garfunkel), so «Kinar» vs «Kinar & Custer» is matched as the
+    main artist the longer credit starts with («… and …»), not by the plain ratio of the whole strings."""
     best = max(_ratio(x, y) for x in [a.text, *a.aliases] + [a.latin, *(to_latin(t) for t in a.aliases)]
                for y in [b.text, *b.aliases] + [b.latin, *(to_latin(t) for t in b.aliases)])
+    if best < 1.0:
+        best = max(best, _lead_credit(a, b))
     if best < 1.0 and (a.featured or b.featured):
         fa, fb = " ".join((a.text, *a.featured)), " ".join((b.text, *b.featured))
         full = max(fuzz.token_sort_ratio(fa, fb), fuzz.token_sort_ratio(to_latin(fa), to_latin(fb))) / 100
         best = max(best, full)
     return best
+
+
+def _lead_credit(a: Norm, b: Norm) -> float:
+    """1.0 when the shorter name is the main artist a longer credit starts with («Kinar» vs «Kinar and Custer»).
+    Only the Latin "and": a Cyrillic "A и B" is just as likely a band's name («Король и Шут») than a credit."""
+    for x, y in ((a.text, b.text), (a.latin, b.latin)):
+        short, long = (x, y) if len(x) <= len(y) else (y, x)
+        if len(short) >= 3 and long.startswith(f"{short} and "):
+            return 1.0
+    return 0.0
 
 
 def _bonus(
