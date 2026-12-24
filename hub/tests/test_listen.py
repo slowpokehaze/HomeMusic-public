@@ -749,6 +749,29 @@ async def test_file_without_http_audio_plays_from_a_local_copy(env, tmp_path):
     assert len(list((env["music"] / "staging" / listen.LOCAL_DIR).glob("*/*.mp3"))) == 1
 
 
+async def test_a_downloads_only_file_that_cannot_be_fetched_gives_way_to_the_next_source(env):
+    """A SoundCloud copy the source refuses to serve (DRM) must re-pick like a copy that fails mid-way,
+    not end the stream: the fetch failure used to escape `open_media` and the broken pick was served forever."""
+    from app.config import SourcesCfg, get_settings
+    from app.services import svc
+
+    get_settings().cfg.sources.ru = SourcesCfg().ru
+    up = env["hm"].client
+    sc = FakeProvider("soundcloud", [cand("sc", "", provider="soundcloud")], client=up, streams=False)
+
+    async def drm(c, dest_dir, on_progress=None):
+        raise Exception("[soundcloud] 5: This video is DRM protected")
+
+    sc.fetch = drm
+    yt = FakeProvider("ytdlp", [cand("yt", "https://cdn.test/good.mp3", provider="ytdlp")], client=up)
+    svc.providers.update(soundcloud=sc, ytdlp=yt)
+    r = await env["client"].get("/api/listen/stream", params={"ref": "dz:100"}, headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206 and r.content == AUDIO[:10], r.text
+    assert sc.searched and yt.searched  # the DRM copy was dropped, YouTube's file plays
+    r = await env["client"].get("/api/listen/stream", params={"ref": "dz:100"}, headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206 and r.content == AUDIO[:10]  # the re-picked choice is remembered
+
+
 def test_local_copies_are_pruned(tmp_path, monkeypatch):
     import os
     import time

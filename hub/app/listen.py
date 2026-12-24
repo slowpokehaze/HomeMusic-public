@@ -256,7 +256,15 @@ async def open_media(ref: str, range_header: str | None, *, ahead: bool = False,
                                   _library_ident(c.path), ahead) if lite else Media(c, path=c.path,
                                                                                     media_type=local_media_type(c.path))
         if _downloads_only(c):
-            await _predownload(c)
+            try:
+                await _predownload(c)
+            except Exception as e:
+                # a file that cannot be fetched at all (DRM, deleted): the same re-pick the server copy gets
+                if retry:
+                    raise
+                log.info("listen %s: no local copy: %s", ref, e)
+                c = await choose(ref, background=ahead, stale=c, full_only=full_only)
+                continue
             _heard(c)
             assert c.local is not None
             media = Media(c, path=c.local, media_type=local_media_type(c.local))
