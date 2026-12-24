@@ -490,7 +490,9 @@ class HitmozProvider:
         self.health_ttl_s = HEALTH_TTL_S
         self._base_url: str | None = None
         self._checked_at = 0.0
-        self._health: dict = {"provider": self.name, "domain": None, "ok": False, "latency_ms": None}
+        # `error` must exist from the start: a cancelled `_check_domains` leaves this dict as is,
+        # and `base_url` reads it on the next call (KeyError('error') was surfaced to users).
+        self._health: dict = {"provider": self.name, "domain": None, "ok": False, "latency_ms": None, "error": None}
         self._base_lock = asyncio.Lock()
 
     # -- domains / health
@@ -551,7 +553,7 @@ class HitmozProvider:
             if not force:
                 if self._base_url and elapsed < self.health_ttl_s:
                     return self._base_url
-                if elapsed < DOMAIN_FAILURE_TTL_S and (error := self._health["error"]):
+                if elapsed < DOMAIN_FAILURE_TTL_S and (error := self._health.get("error")):
                     raise ProviderUnavailable(f"hitmoz: ни один домен не отвечает ({error})")
             self._base_url = None
             try:

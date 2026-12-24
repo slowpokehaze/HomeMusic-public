@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
 
@@ -243,6 +244,26 @@ async def test_repeated_misses_share_failed_domain_probe():
         assert domain.call_count == 2
     finally:
         await p.aclose()
+
+
+@respx.mock
+async def test_base_url_survives_an_interrupted_domain_check(provider):
+    """A cancelled `_check_domains` (client gone, job cancelled) must not break the next `base_url`:
+    the initial `_health` had no `error` key and `KeyError('error')` reached the users."""
+    route = respx.get(f"{BASE}/").mock(return_value=httpx.Response(200, text=""))
+
+    async def interrupted() -> str:
+        await asyncio.sleep(3600)
+
+    provider._check_domains = interrupted  # type: ignore[method-assign]
+    task = asyncio.create_task(provider.base_url())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    del provider._check_domains  # the real probe takes over again
+    assert (await provider.base_url()) == BASE  # re-checked instead of KeyError('error')
+    assert route.call_count == 1
 
 
 @respx.mock
