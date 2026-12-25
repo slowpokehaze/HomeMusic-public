@@ -32,6 +32,7 @@ router = APIRouter(prefix="/api/search", tags=["search"])
 ROW_LIMIT = 12  # artists and albums: one horizontal row each
 TRACK_PAGE = 25  # tracks: the first page, then more as the list is scrolled (GET /api/search/tracks)
 HISTORY_LIMIT = 30
+PROVIDER_TIMEOUT_S = 8.0  # a dead source must not hold the whole Files tab
 
 
 def _recent_queries(user_id: int):
@@ -178,7 +179,12 @@ async def search_providers(q: str = Query(min_length=1), provider: str | None = 
         if p is None:
             return []
         try:
-            raw = await p.search(TrackQuery(artist=tq.artist, title=tq.title or ""), limit=15)
+            raw = await asyncio.wait_for(
+                p.search(TrackQuery(artist=tq.artist, title=tq.title or ""), limit=15), PROVIDER_TIMEOUT_S
+            )
+        except TimeoutError:
+            out.errors.append(f"{name}: превышено время ожидания поиска")
+            return []
         except Exception as e:
             out.errors.append(f"{name}: {e}")
             return []

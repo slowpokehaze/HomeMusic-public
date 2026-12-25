@@ -489,6 +489,26 @@ async def test_provider_search_groups(env):
     assert await providers(group="reuploads") == ["yt_reupload"]
 
 
+async def test_a_stuck_source_does_not_hold_the_files_search(env, monkeypatch):
+    from app.api import search as search_api
+    from app.services import svc
+
+    class StuckProvider(FakeProvider):
+        async def search(self, q, limit=10):
+            await asyncio.sleep(3600)
+
+    monkeypatch.setattr(search_api, "PROVIDER_TIMEOUT_S", 0.05)
+    svc.providers["hitmos_fm"] = StuckProvider("hitmos_fm")
+    try:
+        r = await env["client"].get("/api/search/providers", params={"q": "Кино - Группа крови", "group": "sources"})
+    finally:
+        svc.providers.pop("hitmos_fm", None)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [c["provider"] for c in body["candidates"]] == ["hitmoz"]
+    assert any(e.startswith("hitmos_fm:") and "ожидан" in e for e in body["errors"])
+
+
 async def test_picked_reupload_gets_catalog_tags(env):
     add_reuploads(env)
     cand = {"provider": "yt_reupload", "provider_id": "r1", "artist": "кино", "title": "группа крови",
