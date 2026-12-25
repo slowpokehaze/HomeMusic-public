@@ -104,3 +104,37 @@ async def test_unavailable(provider):
     with pytest.raises(ProviderUnavailable):
         await provider.search(TrackQuery(artist="a", title="b"))
     assert (await provider.health())["ok"] is False
+
+
+@respx.mock
+async def test_a_failed_probe_is_remembered_briefly(provider):
+    """A dead site (ConnectTimeout) must not cost every search a fresh connection timeout."""
+    route = respx.get(f"{BASE}/").mock(side_effect=httpx.ConnectError("down"))
+    with pytest.raises(ProviderUnavailable):
+        await provider.search(TrackQuery(artist="a", title="b"))
+    with pytest.raises(ProviderUnavailable):
+        await provider.search(TrackQuery(artist="a", title="b"))
+    assert route.call_count == 1  # the second search fails fast from the remembered probe
+    health = await provider.health()
+    assert health["ok"] is False and health["error"] and route.call_count == 1
+
+
+@respx.mock
+async def test_base_url_survives_an_interrupted_domain_check(provider):
+    """A cancelled probe leaves `_health` as it was; the next `base_url` re-checks instead of crashing."""
+    import asyncio
+
+    route = respx.get(f"{BASE}/").mock(return_value=httpx.Response(200, text="<html></html>"))
+
+    async def interrupted() -> str:
+        await asyncio.sleep(3600)
+
+    provider._check_domains = interrupted  # type: ignore[method-assign]
+    task = asyncio.create_task(provider.base_url())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    del provider._check_domains  # the real probe takes over again
+    assert (await provider.base_url()) == BASE
+    assert route.call_count == 1

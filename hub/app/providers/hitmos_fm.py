@@ -26,7 +26,15 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from app.config import HitmosFmCfg
 from app.net import RateLimiter, make_client, request_with_backoff
 from app.providers.base import Candidate, ProviderError, ProviderUnavailable, StreamSource, TrackQuery
-from app.providers.hitmoz import HEALTH_TTL_S, ProgressCb, abs_url, download_audio, parse_duration
+from app.providers.hitmoz import (
+    DOMAIN_FAILURE_TTL_S,
+    DOMAIN_PROBE_TIMEOUT_S,
+    HEALTH_TTL_S,
+    ProgressCb,
+    abs_url,
+    download_audio,
+    parse_duration,
+)
 
 log = logging.getLogger(__name__)
 
@@ -159,7 +167,7 @@ class HitmosFmProvider:
         self.health_ttl_s = HEALTH_TTL_S
         self._base_url: str | None = None
         self._checked_at = 0.0
-        self._health: dict = {"provider": self.name, "domain": None, "ok": False, "latency_ms": None}
+        self._health: dict = {"provider": self.name, "domain": None, "ok": False, "latency_ms": None, "error": None}
         self._base_lock = asyncio.Lock()
 
     async def _check_domains(self) -> str:
@@ -168,7 +176,9 @@ class HitmosFmProvider:
             url = domain if "://" in domain else f"https://{domain}/"
             t0 = time.monotonic()
             try:
-                resp = await request_with_backoff(self.client, "GET", url, limiter=self.limiter, retries=0)
+                resp = await request_with_backoff(
+                    self.client, "GET", url, limiter=self.limiter, retries=0, timeout=DOMAIN_PROBE_TIMEOUT_S
+                )
             except httpx.HTTPError as e:
                 errors.append(f"{domain}: {e!r}")
                 continue
@@ -199,12 +209,19 @@ class HitmosFmProvider:
         raise ProviderUnavailable(f"hitmos.fm: ни один домен не отвечает ({'; '.join(errors)})")
 
     async def base_url(self, force: bool = False) -> str:
+        """Healthy base URL, re-checked every ~10 min or after a failure; a failed probe is remembered briefly."""
         async with self._base_lock:
-            if self._base_url and not force and time.monotonic() - self._checked_at < self.health_ttl_s:
-                return self._base_url
+            elapsed = time.monotonic() - self._checked_at
+            if not force:
+                if self._base_url and elapsed < self.health_ttl_s:
+                    return self._base_url
+                if elapsed < DOMAIN_FAILURE_TTL_S and (error := self._health.get("error")):
+                    raise ProviderUnavailable(f"hitmos.fm: ни один домен не отвечает ({error})")
             self._base_url = None
-            self._checked_at = time.monotonic()
-            self._base_url = await self._check_domains()
+            try:
+                self._base_url = await self._check_domains()
+            finally:
+                self._checked_at = time.monotonic()
             return self._base_url
 
     def invalidate(self) -> None:
