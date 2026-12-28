@@ -15,9 +15,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class SourcesCfg(BaseModel):
     # Russian tracks: official YouTube Music copies are often edited since the 2026 law, so they come last,
     # after SoundCloud and re-uploads by small channels
-    ru: list[str] = ["hitmoz", "soundcloud", "hitmos_fm", "yt_reupload", "ytdlp", "hotplayer"]
+    ru: list[str] = ["hitmoz", "soundcloud", "hitmos_fm", "yt_reupload", "ytdlp"]
     # hitmoz first: a YouTube file opens only after the ad before the video (`ytdlp.MAX_AD_WAIT_S`)
-    default: list[str] = ["hitmoz", "soundcloud", "ytdlp", "hotplayer"]
+    default: list[str] = ["hitmoz", "soundcloud", "ytdlp"]
     # Tried only by downloads, after regular sources fail; never part of page prefetch.
     download_fallback: list[str] = ["soundcloud"]
     # re-uploads by small channels: an explicit Russian track takes one when no copy above is known to be uncensored
@@ -38,11 +38,6 @@ class HitmozCfg(BaseModel):
 
 class HitmosFmCfg(BaseModel):
     domains: list[str] = ["rus.hitmos.fm"]
-    rate_per_sec: float = 1.0
-
-
-class HotplayerCfg(BaseModel):
-    base_url: str = "https://hotplayer.ru"
     rate_per_sec: float = 1.0
 
 
@@ -155,7 +150,6 @@ class AppConfig(BaseModel):
     sources: SourcesCfg = SourcesCfg()
     hitmoz: HitmozCfg = HitmozCfg()
     hitmos_fm: HitmosFmCfg = HitmosFmCfg()
-    hotplayer: HotplayerCfg = HotplayerCfg()
     soulseek: SoulseekCfg = SoulseekCfg()
     ytdlp: YtdlpCfg = YtdlpCfg()
     matching: MatchingCfg = MatchingCfg()
