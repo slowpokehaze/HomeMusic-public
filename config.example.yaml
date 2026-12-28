@@ -4,6 +4,8 @@ sources:
   # Order of providers for downloads and listening. "ru" is used when artist/title contains Cyrillic, the user asked
   # for ru, or the release is a CIS one. Official YouTube Music copies of Russian tracks are often edited since the
   # 2026 law, so for them YouTube comes last: SoundCloud and re-uploads by small channels go first.
+  # hotplayer last: a strict last resort — it is only used when every source before it found nothing
+  # (search goes in this order for prefetch, a tap and downloads; a later source is never preferred to an earlier one)
   ru: [hitmoz, hitmos_fm, soundcloud, yt_reupload, ytdlp, hotplayer]
   # hitmoz first: a YouTube file opens only after the ad before the video (seconds of waiting)
   default: [hitmoz, ytdlp, hotplayer]

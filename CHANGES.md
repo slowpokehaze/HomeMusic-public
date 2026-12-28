@@ -55,6 +55,11 @@
   artist+title (по `artist_sim`/`title_sim` ≥ 0.85) — fallback на artist-only; дедуп по `provider_id`,
   совпадения ставятся первыми. Сайт ищет «свободно»: «Кино Группа крови» заваливают «группа Кино»
   других исполнителей — потому fallback.
+- **hotplayer — строго последний источник:** стоит в конце обоих списков (`ru`/`default`), и выбор
+  источника везде идёт по порядку — префетч и тап берут первый источник по списку, у которого файл
+  нашёлся (и открылся, если это префетч/повторный выбор), скачивание пробует источники по очереди до
+  успеха. Позже в списке источник никогда не предпочитается более раннему: hotplayer используется,
+  только если все остальные не нашли (напр. YouTube просит «не робот»).
 - **Файл `hub/app/config.py`:** `HotplayerCfg` (base_url, rate_per_sec), поле `hotplayer` в `AppConfig`;
   дефолты `SourcesCfg.ru/default` приведены к фактическому порядку из `config.yaml` (ru: hitmoz,
   soundcloud, hitmos_fm, yt_reupload, ytdlp + hotplayer; default: hitmoz, soundcloud, ytdlp + hotplayer).
