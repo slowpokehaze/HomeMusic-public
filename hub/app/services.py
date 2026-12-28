@@ -31,6 +31,7 @@ class Services:
         from app.catalog.musicbrainz import MusicBrainzClient
         from app.providers.hitmos_fm import HitmosFmProvider
         from app.providers.hitmoz import HitmozProvider
+        from app.providers.hotplayer import HotplayerProvider
         from app.providers.reuploads import SoundcloudProvider, YtReuploadProvider
         from app.providers.ytdlp import YoutubeAccess, YtdlpProvider
 
@@ -41,6 +42,7 @@ class Services:
         self.providers = {
             "hitmoz": hitmoz,
             "hitmos_fm": HitmosFmProvider(cfg.hitmos_fm),
+            "hotplayer": HotplayerProvider(cfg.hotplayer),
             "ytdlp": YtdlpProvider(cfg.ytdlp, access=youtube),
             "yt_reupload": YtReuploadProvider(cfg.ytdlp, access=youtube),
             "soundcloud": SoundcloudProvider(cfg.ytdlp),

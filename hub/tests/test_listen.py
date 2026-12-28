@@ -726,10 +726,26 @@ async def test_prefetch_opens_files_on_screen(env):
     assert (await c.post("/api/listen/prefetch", json={"refs": ["file:hitmoz:1"]})).json()["queued"] == 0
 
 
-async def test_file_without_http_audio_plays_from_a_local_copy(env, tmp_path):
+def fake_probe(seen: list[Path], duration_s: float):
+    """`probe.probe` stand-in: the fake `src` bytes are not real audio, ffprobe would fail on them."""
+    from pathlib import Path
+
+    from app.library import probe
+
+    async def run(path, timeout=60):
+        seen.append(Path(path))
+        return probe.ProbeInfo(duration_s=duration_s)
+
+    return run
+
+
+async def test_file_without_http_audio_plays_from_a_local_copy(env, tmp_path, monkeypatch):
     from app import listen
+    from app.library import probe
     from app.services import svc
 
+    probed: list[Path] = []
+    monkeypatch.setattr(probe, "probe", fake_probe(probed, 245))  # matches the catalog track's 245 s
     c = env["client"]
     src = tmp_path / "upload.mp3"
     src.write_bytes(AUDIO)
@@ -740,6 +756,7 @@ async def test_file_without_http_audio_plays_from_a_local_copy(env, tmp_path):
     # on screen: the Hub downloads the copy in the background, so a tap plays at once
     assert (await c.post("/api/listen/prefetch", json={"refs": ["file:soundcloud:5"]})).json()["queued"] == 1
     await settled(lambda: listen._choices["file:soundcloud:5"].local is not None)
+    assert probed  # the copy on disk is probed before it may play
     r = await c.get("/api/listen/stream", params={"ref": "file:soundcloud:5"}, headers={"Range": "bytes=10-19"})
     assert r.status_code == 206 and r.content == AUDIO[10:20]
     assert r.headers["content-type"].startswith("audio/mpeg")
@@ -747,6 +764,40 @@ async def test_file_without_http_audio_plays_from_a_local_copy(env, tmp_path):
     assert r.status_code == 200 and r.content == AUDIO
     assert sc.fetched == 1
     assert len(list((env["music"] / "staging" / listen.LOCAL_DIR).glob("*/*.mp3"))) == 1
+
+
+async def test_a_local_preview_copy_is_thrown_away(env, tmp_path, monkeypatch):
+    """A source without plain HTTP audio may hand out a 30 s preview (SoundCloud Go+) while its page shows the
+    full track: the downloaded copy must not play — the pick fails like any other dead source."""
+    from app import listen
+    from app.library import probe
+    from app.services import svc
+
+    monkeypatch.setattr(probe, "probe", fake_probe([], 30))
+    c = env["client"]
+    src = tmp_path / "preview.mp3"
+    src.write_bytes(AUDIO)
+    svc.providers["soundcloud"] = FakeProvider("soundcloud", [cand("5", "", provider="soundcloud")],
+                                               src=src, streams=False)
+    await search_files(c, group=None)  # the Files tab: the ref becomes pickable
+    r = await c.get("/api/listen/stream", params={"ref": "file:soundcloud:5"}, headers={"Range": "bytes=0-9"})
+    assert r.status_code == 502, r.text  # «источник не отдаёт этот файл»: the reason is in the Hub's log
+    # the rejected copy went with its folder (a retry may have made a fresh empty one)
+    assert not list((env["music"] / "staging" / listen.LOCAL_DIR).glob("*/*.mp3"))
+
+
+async def test_a_local_copy_ffprobe_cannot_open_is_thrown_away(env, tmp_path):
+    """The copy is on disk but is not decodable audio: it must not be served as the track."""
+    from app.services import svc
+
+    c = env["client"]
+    src = tmp_path / "garbage.mp3"
+    src.write_bytes(b"not audio at all" * 100)
+    svc.providers["soundcloud"] = FakeProvider("soundcloud", [cand("5", "", provider="soundcloud")],
+                                               src=src, streams=False)
+    await search_files(c, group=None)  # the Files tab: the ref becomes pickable
+    r = await c.get("/api/listen/stream", params={"ref": "file:soundcloud:5"}, headers={"Range": "bytes=0-9"})
+    assert r.status_code == 502, r.text  # «источник не отдаёт этот файл»: the reason is in the Hub's log
 
 
 async def test_a_downloads_only_file_that_cannot_be_fetched_gives_way_to_the_next_source(env):

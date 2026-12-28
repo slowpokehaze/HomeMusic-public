@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import importlib.metadata
 import logging
 import random
 import time
@@ -14,6 +15,111 @@ import httpx
 from app.config import get_settings
 
 log = logging.getLogger(__name__)
+
+
+def _patch_httpcore_tunnel_leak() -> None:
+    """Keep an aborted CONNECT tunnel from occupying a pool slot forever (httpcore 1.0.9).
+
+    `AsyncTunnelHTTPConnection` replaces `self._connection` only after the proxy answers CONNECT and the TLS
+    handshake succeeds. When CONNECT or `start_tls` fails, times out or is cancelled (a tap moving on, a
+    `wait_for` deadline), the old `AsyncHTTPConnection` stays in the pool in the ACTIVE state: `is_closed()`,
+    `is_idle()` and `is_available()` are all false, so the pool never frees its slot. After `max_connections`
+    such failures every request on that pool fails with `PoolTimeout` (30 s each) - the hung «Загрузка…».
+    Close the half-built connection before re-raising, so `is_closed()` lets the pool drop it and free the slot.
+    """
+    if importlib.metadata.version("httpcore") != "1.0.9":
+        return  # the workaround is written against the locked 1.0.9 internals
+    from httpcore._async.http_proxy import AsyncTunnelHTTPConnection, merge_headers
+
+    if getattr(AsyncTunnelHTTPConnection, "_hm_tunnel_cleanup", False):
+        return
+    if not all(hasattr(AsyncTunnelHTTPConnection, name) for name in ("handle_async_request", "aclose", "info")):
+        return  # unknown internals: better no patch than a wrong one
+
+    from httpcore._async.http11 import AsyncHTTP11Connection
+    from httpcore._exceptions import ProxyError
+    from httpcore._models import URL, Request, Response
+    from httpcore._ssl import default_ssl_context
+    from httpcore._synchronization import AsyncShieldCancellation
+    from httpcore._trace import Trace
+
+    async def handle_async_request(self, request: Request) -> Response:
+        timeouts = request.extensions.get("timeout", {})
+        timeout = timeouts.get("connect", None)
+
+        async with self._connect_lock:
+            if not self._connected:
+                try:
+                    target = b"%b:%d" % (self._remote_origin.host, self._remote_origin.port)
+                    connect_url = URL(
+                        scheme=self._proxy_origin.scheme,
+                        host=self._proxy_origin.host,
+                        port=self._proxy_origin.port,
+                        target=target,
+                    )
+                    connect_headers = merge_headers(
+                        [(b"Host", target), (b"Accept", b"*/*")], self._proxy_headers
+                    )
+                    connect_request = Request(
+                        method=b"CONNECT",
+                        url=connect_url,
+                        headers=connect_headers,
+                        extensions=request.extensions,
+                    )
+                    connect_response = await self._connection.handle_async_request(connect_request)
+                    if connect_response.status < 200 or connect_response.status > 299:
+                        reason_bytes = connect_response.extensions.get("reason_phrase", b"")
+                        reason_str = reason_bytes.decode("ascii", errors="ignore")
+                        raise ProxyError("%d %s" % (connect_response.status, reason_str))
+                    stream = connect_response.extensions["network_stream"]
+
+                    ssl_context = default_ssl_context() if self._ssl_context is None else self._ssl_context
+                    alpn_protocols = ["http/1.1", "h2"] if self._http2 else ["http/1.1"]
+                    ssl_context.set_alpn_protocols(alpn_protocols)
+                    kwargs = {
+                        "ssl_context": ssl_context,
+                        "server_hostname": self._remote_origin.host.decode("ascii"),
+                        "timeout": timeout,
+                    }
+                    async with Trace("start_tls", log, request, kwargs) as trace:
+                        stream = await stream.start_tls(**kwargs)
+                        trace.return_value = stream
+
+                    ssl_object = stream.get_extra_info("ssl_object")
+                    http2_negotiated = (
+                        ssl_object is not None and ssl_object.selected_alpn_protocol() == "h2"
+                    )
+                    if http2_negotiated or (self._http2 and not self._http1):
+                        from httpcore._async.http2 import AsyncHTTP2Connection
+
+                        self._connection = AsyncHTTP2Connection(
+                            origin=self._remote_origin,
+                            stream=stream,
+                            keepalive_expiry=self._keepalive_expiry,
+                        )
+                    else:
+                        self._connection = AsyncHTTP11Connection(
+                            origin=self._remote_origin,
+                            stream=stream,
+                            keepalive_expiry=self._keepalive_expiry,
+                        )
+                    self._connected = True
+                except BaseException:
+                    # The old connection holds the CONNECT response and is ACTIVE in the pool: close it so
+                    # `AsyncConnectionPool` sees `is_closed()` and removes it, instead of keeping the slot forever.
+                    with AsyncShieldCancellation():
+                        try:
+                            await self._connection.aclose()
+                        except BaseException:
+                            pass
+                    raise
+        return await self._connection.handle_async_request(request)
+
+    AsyncTunnelHTTPConnection.handle_async_request = handle_async_request
+    AsyncTunnelHTTPConnection._hm_tunnel_cleanup = True
+
+
+_patch_httpcore_tunnel_leak()
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "

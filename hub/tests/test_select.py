@@ -85,6 +85,15 @@ def test_duration_filter():
     assert ids(rank_candidates(q, cands, CFG)) == ["near", "unknown"]
 
 
+def test_preview_only_candidates_are_skipped():
+    """SoundCloud Go+: the track page says only a 30 s preview exists there — such a copy is not a song."""
+    q = TrackQuery(artist="Кино", title="Группа крови", duration_s=286)
+    preview = cand("Кино", "Группа крови", "prev").model_copy(update={"extra": {"preview_only": True}})
+    assert ids(rank_candidates(q, [preview], CFG)) == []
+    full = cand("Кино", "Группа крови", "full")
+    assert ids(rank_candidates(q, [preview, full], CFG)) == ["full"]
+
+
 def test_explicit_preferred_over_clean():
     q = TrackQuery(artist="Скриптонит", title="Положение")
     cands = [

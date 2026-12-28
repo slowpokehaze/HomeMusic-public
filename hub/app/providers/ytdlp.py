@@ -341,6 +341,19 @@ def listen_format(info: dict) -> dict | None:
     return max(pool, key=lambda f: f.get("abr") or f.get("tbr") or 0) if pool else None
 
 
+def is_preview_format(fmt: dict) -> bool:
+    """A format that is a short preview rather than the whole track (SoundCloud Go+: `*_preview`)."""
+    fid = str(fmt.get("format_id") or "").lower()
+    url = str(fmt.get("url") or "").lower()
+    return "preview" in fid or "/preview/" in url
+
+
+def preview_only(info: dict) -> bool:
+    """True when the extraction has formats, and every one of them is only a preview."""
+    formats = [f for f in info.get("formats") or [] if isinstance(f, dict) and f.get("url")]
+    return bool(formats) and all(is_preview_format(f) for f in formats)
+
+
 def ytm_client_version() -> str:
     try:
         from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
@@ -770,6 +783,10 @@ class YtdlpProvider:
         def download() -> Path:
             with self._youtube_dl(opts) as ydl:
                 info = ydl.extract_info(self.media_url(c), download=False, process=False)
+                if preview_only(info):
+                    # e.g. SoundCloud Go+ tracks: yt-dlp has only 30 s preview formats. A full song must not
+                    # silently turn into that snippet; the caller moves on to the next source.
+                    raise ProviderError(f"yt-dlp: у {c.provider_id} только превью-форматы, полного файла нет")
                 # A direct TLS probe cannot tell whether a cache is reachable through the proxy.
                 if not self._proxy:
                     info = on_answering_servers(info)

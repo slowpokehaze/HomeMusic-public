@@ -154,3 +154,30 @@ async def test_soundcloud_has_no_listening_stream():
     assert p.streams is False  # listening downloads the file first (app.listen)
     with pytest.raises(ProviderError):
         await p.stream(c)
+
+
+async def test_soundcloud_enrich_marks_a_preview_only_track(monkeypatch):
+    """SoundCloud Go+: the track page's formats are all `*_preview` — the copy is marked so ranking drops it."""
+    p = SoundcloudProvider(YtdlpCfg())
+    c = Candidate(provider="soundcloud", provider_id="1", artist="a", title="t", duration_s=245,
+                  page_url="https://soundcloud.com/a/t")
+
+    def fake_extract(url: str, **opts: Any) -> dict:
+        return {"id": "1", "duration": 30.0, "formats": [
+            {"format_id": "hls_mp3_1_0_preview", "abr": 64, "url": "https://preview.test/hls"},
+            {"format_id": "http_mp3_1_0_preview", "abr": 64, "url": "https://preview.test/http"},
+        ]}
+
+    monkeypatch.setattr(p, "_extract", fake_extract)
+    out = await p.enrich(c)
+    assert out.extra["preview_only"] is True and out.duration_s == 30
+
+    def fake_extract_full(url: str, **opts: Any) -> dict:
+        return {"id": "1", "duration": 245.0, "formats": [
+            {"format_id": "hls_mp3_1_0", "abr": 128, "url": "https://x/hls"},
+            {"format_id": "http_mp3_1_0_preview", "abr": 64, "url": "https://preview.test/http"},  # mixed: full exists
+        ]}
+
+    monkeypatch.setattr(p, "_extract", fake_extract_full)
+    out = await p.enrich(c)
+    assert "preview_only" not in out.extra and out.duration_s == 245

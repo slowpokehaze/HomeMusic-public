@@ -60,6 +60,7 @@ from app.jobs.downloads import (
     query_from_track,
     search_provider,
 )
+from app.library import probe
 from app.library.owned import find_existing
 from app.models import Track
 from app.matching.select import rank_candidates
@@ -469,6 +470,11 @@ async def open_stream(choice: Choice, range_header: str | None) -> tuple[httpx.R
             try:
                 resp = await media.send(media.build_request("GET", src.url, headers=headers), stream=True,
                                         follow_redirects=True)
+            except httpx.PoolTimeout as e:
+                # Pool is saturated (or a connection leaked): another 30 s wait on the same client won't help.
+                last = repr(e)
+                choice.source = None
+                break
             except httpx.HTTPError as e:
                 last = repr(e)
                 choice.source = None
@@ -959,7 +965,9 @@ async def _predownload(c: Choice) -> Path:
     if job is None:
         assert c.candidate is not None
         prio = Priority(in_background())
-        job = _Job(asyncio.create_task(_fetch_local(c.ref, c.candidate), context=priority_context(prio)), prio)
+        expected_s = c.duration_s or c.candidate.duration_s
+        job = _Job(asyncio.create_task(_fetch_local(c.ref, c.candidate, expected_s), context=priority_context(prio)),
+                   prio)
         _fetching[c.ref] = job
 
         def done(t: asyncio.Task, _ref: str = c.ref) -> None:
@@ -974,7 +982,7 @@ async def _predownload(c: Choice) -> Path:
     return c.local
 
 
-async def _fetch_local(ref: str, cand: Candidate) -> Path:
+async def _fetch_local(ref: str, cand: Candidate, expected_s: int | None = None) -> Path:
     provider = svc.providers.get(cand.provider)
     if provider is None:
         raise ListenError(404, "Источник отключён")
@@ -985,8 +993,24 @@ async def _fetch_local(ref: str, cand: Candidate) -> Path:
     try:
         await asyncio.to_thread(dest.mkdir, parents=True, exist_ok=True)
         path = await provider.fetch(cand, dest)
+        expected = expected_s or cand.duration_s
+        if expected:
+            # A source without plain HTTP audio may hand out a 30 s preview (SoundCloud Go+) instead of the track:
+            # the file on disk is what will play, so its real duration has to match what the catalog asks for.
+            try:
+                info = await probe.probe(path)
+            except probe.ProbeError as e:
+                raise ListenError(502, f"{cand.provider}: файл не открывается ({e})") from e
+            tolerance = get_settings().cfg.matching.duration_tolerance_s
+            if abs(info.duration_s - expected) > tolerance:
+                raise ListenError(
+                    502,
+                    f"{cand.provider}: длительность {probe.fmt_ts(info.duration_s)} вместо {probe.fmt_ts(expected)}",
+                )
     except Exception as e:
         await asyncio.to_thread(shutil.rmtree, dest, True)
+        if isinstance(e, ListenError):
+            raise
         raise ListenError(502, f"{cand.provider}: {e}") from e
     log.info("listen %s: local copy %s (%.1f s)", ref, path.name, time.monotonic() - t0)
     return path

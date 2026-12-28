@@ -91,6 +91,8 @@ def rank_candidates(q: TrackQuery, cands: list[Candidate], cfg: MatchingCfg) -> 
     q_hay = _hay(q.artist, q.title, q.version)
     kept: list[tuple[tuple, Candidate]] = []
     for idx, c in enumerate(cands):
+        if c.extra.get("preview_only"):
+            continue  # the track page says only a short preview exists there (SoundCloud Go+)
         if q.duration_s and c.duration_s and abs(q.duration_s - c.duration_s) > cfg.duration_tolerance_s:
             continue
         if _rejected(c, q_hay, q_kind, cfg):

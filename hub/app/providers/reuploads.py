@@ -33,6 +33,7 @@ from app.providers.ytdlp import (
     YtdlpProvider,
     _parse_upload_date,
     entry_to_candidate,
+    preview_only,
     search_text,
     ytsearch_query,
 )
@@ -209,6 +210,7 @@ class SoundcloudProvider(YtdlpProvider):
             return c
         info = await self._run(self._extract, c.page_url, check_formats=False)
         abrs = [f.get("abr") for f in info.get("formats") or [] if f.get("abr")]
+        extra = {**c.extra, "preview_only": True} if preview_only(info) else c.extra
         return c.model_copy(update={
             "enriched": True,
             "provider_id": str(info.get("id") or c.provider_id),
@@ -216,6 +218,7 @@ class SoundcloudProvider(YtdlpProvider):
             "bitrate_kbps": round(max(abrs)) if abrs else c.bitrate_kbps,
             "upload_date": _parse_upload_date(info.get("upload_date")) or c.upload_date,
             "cover_url": info.get("thumbnail") or c.cover_url,
+            "extra": extra,
         })
 
     def media_url(self, c: Candidate) -> str:

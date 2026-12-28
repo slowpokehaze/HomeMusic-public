@@ -548,6 +548,37 @@ async def test_fetch_mp3_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     await p.aclose()
 
 
+def test_preview_format_detection() -> None:
+    assert ytdlp_mod.is_preview_format({"format_id": "hls_mp3_1_0_preview", "url": "https://x/f.mp3"})
+    assert ytdlp_mod.is_preview_format({"format_id": "http", "url": "https://x/preview/f.mp3"})
+    assert not ytdlp_mod.is_preview_format({"format_id": "http_mp3_1_0", "url": "https://x/f.mp3"})
+    assert not ytdlp_mod.is_preview_format({"format_id": "http", "url": None})
+    go_plus = {"formats": [{"format_id": "hls_mp3_1_0_preview", "url": "https://x/a"},
+                           {"format_id": "http_mp3_1_0_preview", "url": "https://x/b"}]}
+    assert ytdlp_mod.preview_only(go_plus)
+    assert ytdlp_mod.preview_only({"formats": [{"format_id": "p", "url": None}]}) is False  # no usable formats
+    assert ytdlp_mod.preview_only({"formats": []}) is False and ytdlp_mod.preview_only({}) is False
+    mixed = {"formats": [{"format_id": "hls_mp3_1_0_preview", "url": "https://x/a"},
+                         {"format_id": "http_mp3_1_0", "url": "https://x/b"}]}
+    assert not ytdlp_mod.preview_only(mixed)  # a full format is there: the track plays
+
+
+async def test_fetch_refuses_a_preview_only_track(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """SoundCloud Go+: the extraction has only 30 s preview formats — the song must not turn into a snippet."""
+    monkeypatch.setattr(ytdlp_mod.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(FakeYDL, "formats", [
+        {"format_id": "hls_mp3_1_0_preview", "url": "https://preview.test/hls"},
+        {"format_id": "http_mp3_1_0_preview", "url": "https://preview.test/http"},
+    ])
+    p = YtdlpProvider(YtdlpCfg())
+    c = entry_to_candidate(FLAT_TOPIC)
+    assert c is not None
+    with pytest.raises(ProviderError, match="только превью"):
+        await p.fetch(c, tmp_path)
+    assert not list(tmp_path.iterdir())  # nothing was downloaded
+    await p.aclose()
+
+
 GV = "https://rr7---sn-isp1.googlevideo.com/videoplayback?expire=1&mn=sn-isp1%2Csn-far2&mm=31%2C29&fvip=1&sig=x"
 
 
