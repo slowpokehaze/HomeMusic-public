@@ -292,7 +292,7 @@ def make_client(
     h.update(headers or {})
     return httpx.AsyncClient(
         headers=h,
-        timeout=httpx.Timeout(timeout, connect=15),
+        timeout=httpx.Timeout(timeout, connect=8),
         follow_redirects=True,
         http2=http2,
         # Env mounts for specific schemes or NO_PROXY can outrank a catch-all mount.
