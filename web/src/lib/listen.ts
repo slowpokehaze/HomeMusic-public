@@ -148,6 +148,7 @@ let audio: HTMLAudioElement | null = null;
 /** The page player's `<audio>` (null until the first track): `lib/waveAudio.ts` reads its loudness. */
 export const listenAudio = (): HTMLAudioElement | null => audio;
 let pendingSeek = 0;
+let retries = 0; // stream reloads after audio errors, per track (reset in start)
 let resolving: AbortController | null = null;
 let prefetching: { ref: string; ctl: AbortController } | null = null;
 /** Seconds into a track after which ⏮ restarts it instead of going to the previous one. */
@@ -341,7 +342,18 @@ function el(): HTMLAudioElement {
     else set({ phase: 'ended' });
   });
   a.addEventListener('error', () => {
-    if (a.getAttribute('src')) { reportEnd(false, true); set({ phase: 'error', error: state.error ?? 'Не удалось воспроизвести' }); }
+    if (!a.getAttribute('src')) return;
+    // A transient failure (a file replaced under us, a stalled upstream, a network blip) should not reach
+    // the user: reload the stream with a cache-buster a couple of times before giving up.
+    if (state.track && retries < 2) {
+      retries += 1;
+      set({ phase: 'loading', error: null });
+      a.src = `${listenStreamUrl(state.track.ref)}&r=${Date.now()}`;
+      play(a);
+      return;
+    }
+    reportEnd(false, true);
+    set({ phase: 'error', error: state.error ?? 'Не удалось воспроизвести' });
   });
   // the app's player started: one player on screen, so this one closes (the app shows its own again)
   window.addEventListener(NATIVE_PLAYING_EVENT, stopListening);
@@ -367,6 +379,7 @@ function start(queue: readonly ListenTrack[], index: number, auto = false, posit
   const ctl = new AbortController();
   resolving = ctl;
   pendingSeek = position;
+  retries = 0;
   set({ track, queue, index, context: listContext, phase: autoplay ? 'resolving' : 'paused', info: null, error: null, position, duration: track.duration_s ?? 0 });
   a.src = listenStreamUrl(track.ref);
   if (autoplay) play(a);
